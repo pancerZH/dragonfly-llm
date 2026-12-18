@@ -785,16 +785,22 @@ def eval_capacity_similarity_splitting(
         consumed: bool,
         dirs: np.ndarray | None = None,
     ) -> torch.Tensor:
+        """Physically coherent 2-step contact: walk adjacent to X (X enters view, r_phys=0), then step onto X."""
         B = W_b.size(0)
         if dirs is None:
             dirs = rng.integers(0, 4, size=B)
-        seqs = [_make_contact_transition(NOVEL_BASE, int(dirs[i]), consumed=consumed, bounced=not consumed) for i in range(B)]
-        codes = torch.tensor(np.stack(seqs, axis=0), dtype=torch.long, device=device)
-        r_phys = torch.tensor([fb] * B, dtype=torch.float32, device=device)
+        seqs_app = [_make_probe_transition(NOVEL_BASE, int(dirs[i]), int((dirs[i] + 1) % 4)) for i in range(B)]
+        seqs_hit = [_make_contact_transition(NOVEL_BASE, int(dirs[i]), consumed=consumed, bounced=not consumed) for i in range(B)]
+        c_app = torch.tensor(np.stack(seqs_app, axis=0), dtype=torch.long, device=device)
+        c_hit = torch.tensor(np.stack(seqs_hit, axis=0), dtype=torch.long, device=device)
+        rp0 = torch.zeros((B, 2), dtype=torch.float32, device=device)
+        rpf = torch.tensor([fb] * B, dtype=torch.float32, device=device)
         state = torch.zeros((B, agent.cfg.state_dim), dtype=torch.float32, device=device)
         with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
-            x0 = agent.embed_tokens(codes, r_phys=r_phys, fb_pos=-2, novel_vecs=vecs.unsqueeze(1), novel_base=NOVEL_BASE)
-            _, W_next = agent.forward_embeds(x0, state, W_b, write=True)
+            x_app = agent.embed_tokens(c_app, r_phys=rp0, fb_pos=-2, novel_vecs=vecs.unsqueeze(1), novel_base=NOVEL_BASE)
+            _, W_mid = agent.forward_embeds(x_app, state, W_b, write=True)
+            x_hit = agent.embed_tokens(c_hit, r_phys=rpf, fb_pos=-2, novel_vecs=vecs.unsqueeze(1), novel_base=NOVEL_BASE)
+            _, W_next = agent.forward_embeds(x_hit, state, W_mid, write=True)
         return W_next
 
     def step_idle(W_b: torch.Tensor, dirs: np.ndarray | None = None) -> torch.Tensor:
