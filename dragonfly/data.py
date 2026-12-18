@@ -400,10 +400,12 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     social_wp_idx = 0
 
     # Continuous initial energy / state covering full [r=0.25 .. r=8] spectrum
+    hold_neutral = False
     u_st = rng.random()
     if arch == "innate_conflict":
         if u_st < 0.15:
             state_val = 0.0
+            hold_neutral = True
         elif u_st < 0.45:
             state_val = float(rng.uniform(-0.38, -0.15))
         elif u_st < 0.78:
@@ -413,17 +415,21 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     elif arch == "bystander_social":
         if u_st < 0.45:
             state_val = 0.0
+            hold_neutral = True
         elif u_st < 0.85:
             state_val = float(rng.uniform(-0.50, -0.15))
         else:
             state_val = float(rng.uniform(0.10, 0.40))
     else:
-        if u_st < 0.25:
+        # Balanced neutral/full/hungry (~60% s>=0 across all 16 steps so unseen (0.5,0.5) is NOT
+        # already attractive -> strong, crisp CE gradient into `g_food` as well as `g_pain`!)
+        if u_st < 0.30:
             state_val = 0.0
+            hold_neutral = True
         elif u_st < 0.65:
-            state_val = float(rng.uniform(-0.65, -0.10))
+            state_val = float(rng.uniform(0.10, 0.55))
         else:
-            state_val = float(rng.uniform(0.05, 0.55))
+            state_val = float(rng.uniform(-0.65, -0.05))
     energy = (state_val + 0.5) * 100.0
 
     # --- All initial map placement happens at t=0 (zero mid-view teleportation) ---
@@ -542,11 +548,11 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         social_victim = NOVEL_BASE + int(slot_perm[1])
         syms = [social_actor, social_victim]
         u_soc = rng.random()
-        if u_soc < 0.50:
+        if u_soc < 0.40:
             social_mode = "predation"
             roles[social_actor] = {"mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.30, 0.55)), "consume": False, "solid": True, "flip": -1}
             roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
-        elif u_soc < 0.75:
+        elif u_soc < 0.65:
             social_mode = "eat_star"
             roles[social_actor] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
             roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
@@ -610,17 +616,18 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
         g_entrances: list[tuple[int, int]] = []
         v_entrances: list[tuple[int, int]] = []
+        # Keep BOTH extra G/H and extra V strictly outside the initial 9x9 witness window (min_d >= 5..6)
+        # so the step-1 witness transition has ONLY 1 actor + 1 target in view (zero clutter)!
         for _ in range(3):
-            ent = _place_alcove_pocket(social_actor, 3, 5)
+            ent = _place_alcove_pocket(social_actor, HALF + 1, 7)
             if ent is not None:
                 g_entrances.append(ent)
         for _ in range(3):
             ent = _place_alcove_pocket(social_victim, HALF + 2, 7)
             if ent is not None:
                 v_entrances.append(ent)
-        # Fallback if walled alcove couldn't fit on a dense map: simple guard pair
         if not g_entrances:
-            _place_random(rng, grid, social_actor, 3, prot_init, near=(ar, ac), min_cheb=3, max_cheb=5)
+            _place_random(rng, grid, social_actor, 3, prot_init, near=(ar, ac), min_cheb=HALF + 1, max_cheb=7)
         if not v_entrances:
             _place_random(rng, grid, social_victim, 3, prot_init, near=(ar, ac), min_cheb=HALF + 2, max_cheb=7)
         social_waypoints = g_entrances[:1] + v_entrances[:1] + g_entrances[1:2] + v_entrances[1:2]
@@ -818,8 +825,12 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 if arch != "innate_conflict" and arch != "bystander_social":
                     _step_roaming_entities(rng, grid, ID_PRED, ar, ac, prob=0.20, protected=prot_now)
 
-            energy = float(np.clip(energy - 2.0 + fb_g * 40.0 - fb_p * 50.0, -25.0, 105.0))
-            state_val = float(np.clip(energy / 100.0 - 0.5, -0.75, 0.55))
+            # Keep neutral episodes truly neutral (s=0.0) unless physiological feedback shifts energy
+            if hold_neutral and fb_g == 0.0 and fb_p == 0.0:
+                state_val = 0.0
+            else:
+                energy = float(np.clip(energy - 0.8 + fb_g * 30.0 - fb_p * 35.0, -25.0, 105.0))
+                state_val = float(np.clip(energy / 100.0 - 0.5, -0.75, 0.55))
             if arch == "innate_conflict" and rng.random() < 0.30:
                 u_ic = rng.random()
                 if u_ic < 0.15:

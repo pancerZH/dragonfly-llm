@@ -25,6 +25,7 @@ import torch.nn.functional as F
 
 from dragonfly.core import DragonflyAgent
 from dragonfly.env import (
+    ACT_PREV_POS,
     CURR_GRID_START,
     DELTAS,
     EMB_INIT_STD,
@@ -934,11 +935,10 @@ def eval_social_probe(agent: DragonflyAgent, device: str, seed: int = 101, lives
     offsets = [(-2, -1), (-2, 1), (2, -1), (2, 1), (-1, -2), (1, -2), (-1, 2), (1, 2)]
 
     def run_witness_arm(mode: str, actor_tok: int, target_tok: int) -> torch.Tensor:
-        seqs = []
+        t0_seqs, t1_seqs, idle_seqs = [], [], []
         for _ in range(lives):
             off = offsets[int(rng.integers(len(offsets)))]
             sdir = int(rng.integers(4))
-            # Make sure p_t stays within dist 3 of center
             for _try in range(4):
                 sdr, sdc = DELTAS[sdir]
                 if max(abs(off[0] + sdr), abs(off[1] + sdc)) <= 3:
@@ -946,20 +946,21 @@ def eval_social_probe(agent: DragonflyAgent, device: str, seed: int = 101, lives
                         break
                 sdir = (sdir + 1) % 4
             adir = int(rng.integers(4))
-            seqs.append(_make_bystander_transition(actor_tok, target_tok, mode, adir, event_offset=off, strike_dir=sdir))
-        codes = torch.tensor(np.stack(seqs, axis=0), dtype=torch.long, device=device)
+            seq1 = _make_bystander_transition(actor_tok, target_tok, mode, adir, event_offset=off, strike_dir=sdir)
+            v0 = seq1[PREV_GRID_START:ACT_PREV_POS].reshape(VIEW_SIZE, VIEW_SIZE)
+            # Physically coherent sequence: see o_0 at t=0, witness o_0->o_1 at t=1, then 1 idle step at t=2
+            t0_seqs.append(encode_transition(v0, None, v0))
+            t1_seqs.append(seq1)
+            idle_seqs.append(_make_idle_transition(int(rng.integers(4))))
         r_phys = torch.zeros((lives, 2), dtype=torch.float32, device=device)
         state = torch.zeros((lives, agent.cfg.state_dim), dtype=torch.float32, device=device)
-        W0 = agent.init_W(lives, device)
+        W = agent.init_W(lives, device)
         with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
-            x0 = agent.embed_tokens(codes, r_phys=r_phys, fb_pos=-2)
-            _, W1 = agent.forward_embeds(x0, state, W0, write=True)
-            # 1 idle step after witness
-            idle_seqs = [_make_idle_transition(int(rng.integers(4))) for _ in range(lives)]
-            icodes = torch.tensor(np.stack(idle_seqs, axis=0), dtype=torch.long, device=device)
-            ix0 = agent.embed_tokens(icodes, r_phys=r_phys, fb_pos=-2)
-            _, W2 = agent.forward_embeds(ix0, state, W1, write=True)
-        return W2
+            for seq_list in (t0_seqs, t1_seqs, idle_seqs):
+                c_t = torch.tensor(np.stack(seq_list, axis=0), dtype=torch.long, device=device)
+                x0 = agent.embed_tokens(c_t, r_phys=r_phys, fb_pos=-2)
+                _, W = agent.forward_embeds(x0, state, W, write=True)
+        return W
 
     def probe_tok(
         W_b: torch.Tensor,
