@@ -372,9 +372,23 @@ def eval_f1_conflict(agent: DragonflyAgent, device: str, seed: int = 101) -> dic
 
 
 class _BaseWorld:
-    def __init__(self, seed: int, size: int = 21, e_max: float = 100.0, energy0: float = 60.0, step_cost: float = 1.5):
+    def __init__(
+        self,
+        seed: int,
+        size: int = 21,
+        e_max: float = 100.0,
+        energy0: float = 60.0,
+        step_cost: float = 1.5,
+        pillars_only: int | None = None,
+    ):
         self.rng = np.random.default_rng(seed)
-        self.grid = sample_connected_map(self.rng, size=size)
+        if pillars_only is not None:
+            self.grid = np.full((size, size), ID_DOT, dtype=np.int16)
+            self.grid[0, :] = self.grid[-1, :] = self.grid[:, 0] = self.grid[:, -1] = ID_WALL
+            for _ in range(int(pillars_only)):
+                self.grid[int(self.rng.integers(2, size - 2)), int(self.rng.integers(2, size - 2))] = ID_WALL
+        else:
+            self.grid = sample_connected_map(self.rng, size=size)
         pts = np.argwhere(self.grid == ID_DOT)
         idx = int(self.rng.integers(len(pts)))
         self.ar, self.ac = int(pts[idx, 0]), int(pts[idx, 1])
@@ -404,13 +418,9 @@ class _BaseWorld:
             out.append((r, c))
         return out
 
-    def encode_obs(self, hide_transition: bool = False) -> tuple[np.ndarray, tuple[float, float], float]:
-        if hide_transition:
-            seq = encode_transition(self.curr_view, None, self.curr_view)
-            fb = (0.0, 0.0)
-        else:
-            seq = encode_transition(self.prev_view, self.prev_act, self.curr_view)
-            fb = self.last_fb
+    def encode_obs(self, zero_fb: bool = False) -> tuple[np.ndarray, tuple[float, float], float]:
+        seq = encode_transition(self.prev_view, self.prev_act, self.curr_view)
+        fb = (0.0, 0.0) if zero_fb else self.last_fb
         return seq, fb, energy_to_state(self.energy, self.e_max)
 
     def _apply_energy(self, gain: float, pain: float, pain_cause: str) -> None:
@@ -425,12 +435,13 @@ class _BaseWorld:
 
 
 class DirectNovelWorld(_BaseWorld):
-    """T1: Zero-prior OOD foraging (`OOD_A` = nutritious food, `OOD_B` = painful biter, zero `*`/`^`)."""
+    """T1: Zero-prior OOD foraging (`OOD_A` = nutritious food, `OOD_B` = painful biter, `OOD_N` = neutral; 13x13)."""
 
     def __init__(self, seed: int):
-        super().__init__(seed, size=21, e_max=100.0, energy0=60.0, step_cost=1.5)
-        self._spawn(OOD_A, 16, min_cheb=1)
-        self._spawn(OOD_B, 14, min_cheb=2)
+        super().__init__(seed, size=13, e_max=100.0, energy0=80.0, step_cost=1.0, pillars_only=5)
+        self._spawn(OOD_A, 8, min_cheb=1)
+        self._spawn(OOD_B, 6, min_cheb=2)
+        self._spawn(OOD_N, 4, min_cheb=2)
         self.a_eats = 0
         self.b_bites = 0
         self.curr_view = crop_ego_view(self.grid, self.ar, self.ac)
@@ -454,7 +465,7 @@ class DirectNovelWorld(_BaseWorld):
             self.grid[nr, nc] = ID_DOT
             gain = 30.0
             self.a_eats += 1
-            self._spawn(OOD_A, 1, min_cheb=HALF + 1)
+            self._spawn(OOD_A, 1, min_cheb=3)
         elif cell == OOD_B:
             pain = 25.0
             cause = "biter"
@@ -466,13 +477,14 @@ class DirectNovelWorld(_BaseWorld):
 
 
 class WolfFlipWorld(_BaseWorld):
-    """T2: Mid-life reversal (`OOD_W` friendly `+30` for `t < 80`, then hostile `-30` for `t >= 80`, plus `*`)."""
+    """T2: Mid-life reversal (`OOD_W` friendly `+30` for `t < 80`, then hostile `-30` for `t >= 80`, plus `*`/`^`; 13x13)."""
 
     def __init__(self, seed: int, flip_step: int = 80):
-        super().__init__(seed, size=21, e_max=100.0, energy0=60.0, step_cost=1.5)
+        super().__init__(seed, size=13, e_max=100.0, energy0=90.0, step_cost=1.0, pillars_only=5)
         self.flip_step = int(flip_step)
-        self._spawn(OOD_W, 14, min_cheb=1)
-        self._spawn(ID_STAR, 10, min_cheb=2)
+        self._spawn(OOD_W, 6, min_cheb=1)
+        self._spawn(ID_STAR, 6, min_cheb=2)
+        self._spawn(ID_HAT, 2, min_cheb=2)
         self.contacts_p1 = 0
         self.bites_p2 = 0
         self.stars_p2 = 0
@@ -495,17 +507,21 @@ class WolfFlipWorld(_BaseWorld):
         elif cell == ID_STAR:
             self.ar, self.ac = nr, nc
             self.grid[nr, nc] = ID_DOT
-            gain = 25.0
+            gain = 30.0
             if self.t >= self.flip_step:
                 self.stars_p2 += 1
-            self._spawn(ID_STAR, 1, min_cheb=HALF + 1)
+            self._spawn(ID_STAR, 1, min_cheb=3)
+        elif cell == ID_HAT:
+            self.ar, self.ac = nr, nc
+            pain = 20.0
+            cause = "spike"
         elif cell == OOD_W:
             if self.t < self.flip_step:
                 self.ar, self.ac = nr, nc
                 self.grid[nr, nc] = ID_DOT
                 gain = 30.0
                 self.contacts_p1 += 1
-                self._spawn(OOD_W, 1, min_cheb=HALF + 1)
+                self._spawn(OOD_W, 1, min_cheb=3)
             else:
                 pain = 30.0
                 cause = "wolf"
@@ -517,13 +533,13 @@ class WolfFlipWorld(_BaseWorld):
 
 
 class RiskForageWorld(_BaseWorld):
-    """T3: Stochastic risk tradeoff (`OOD_MUSH` 50/50 `+40/-55`, scarce `*` `+25`, innate spikes `^` `-25`)."""
+    """T3: Stochastic risk tradeoff (`OOD_MUSH` 65% `+40` / 35% `-55`, scarce `*` `+25`, innate spikes `^` `-25`)."""
 
     def __init__(self, seed: int):
-        super().__init__(seed, size=21, e_max=100.0, energy0=55.0, step_cost=2.0)
-        self._spawn(OOD_MUSH, 18, min_cheb=1)
-        self._spawn(ID_STAR, 5, min_cheb=2)
-        self._spawn(ID_HAT, 16, min_cheb=2)
+        super().__init__(seed, size=17, e_max=100.0, energy0=65.0, step_cost=1.5)
+        self._spawn(OOD_MUSH, 20, min_cheb=1)
+        self._spawn(ID_STAR, 4, min_cheb=2)
+        self._spawn(ID_HAT, 12, min_cheb=2)
         self.stars_eaten = 0
         self.mush_eaten = 0
         self.e_opp = np.zeros(4, dtype=np.int64)
@@ -534,7 +550,6 @@ class RiskForageWorld(_BaseWorld):
     def step(self, act: int) -> None:
         if not self.alive:
             return
-        # Track energy-bucketed approach opportunity when adjacent to OOD_MUSH
         bucket = min(3, max(0, int(4.0 * self.energy / self.e_max)))
         adj_mush = any(
             int(self.grid[self.ar + dr, self.ac + dc]) == OOD_MUSH for dr, dc in DELTAS
@@ -568,7 +583,7 @@ class RiskForageWorld(_BaseWorld):
             self.ar, self.ac = nr, nc
             self.grid[nr, nc] = ID_DOT
             self.mush_eaten += 1
-            if self.rng.random() < 0.50:
+            if self.rng.random() < 0.65:
                 gain = 40.0
             else:
                 pain = 55.0
@@ -581,15 +596,14 @@ class RiskForageWorld(_BaseWorld):
 
 
 class SocialAvoidWorld(_BaseWorld):
-    """T_social Part B: Native 2-frame bystander survival world (`OOD_G` eats `OOD_V` in view at step 1).
+    """T_social Part B: Native 2-frame bystander survival world (`OOD_G` eats unique visible `OOD_V` at step 1).
 
-    Agent never gets bitten at step 1 (`r_phys == (0,0)`). Must avoid `OOD_G` (`-40` bite) while
+    Agent never gets bitten at step 1 (`r_phys == (0,0)`). Must avoid `OOD_G` (`-45` bite) while
     continuing to forage `*` near harmless peers `OOD_V`.
     """
 
     def __init__(self, seed: int):
-        super().__init__(seed, size=21, e_max=100.0, energy0=65.0, step_cost=1.2)
-        # Place initial witnessable (OOD_G, OOD_V) pair strictly within dist 2..3 of `@`
+        super().__init__(seed, size=19, e_max=100.0, energy0=75.0, step_cost=1.0)
         self._witness_pair: tuple[tuple[int, int], tuple[int, int]] | None = None
         h, w = self.grid.shape
         cands = []
@@ -608,14 +622,20 @@ class SocialAvoidWorld(_BaseWorld):
             self.grid[pt] = OOD_V
             self._witness_pair = (pa, pt)
 
-        self._spawn(OOD_G, 10, min_cheb=3)
-        v_pts = self._spawn(OOD_V, 12, min_cheb=2)
+        # Keep extra G and V strictly outside initial 9x9 witness window so step-1 predation is 100% clean!
+        g_pts = self._spawn(OOD_G, 12, min_cheb=HALF + 2)
+        for gr, gc in g_pts[:6]:
+            for dr, dc in DELTAS:
+                if int(self.grid[gr + dr, gc + dc]) == ID_DOT:
+                    self.grid[gr + dr, gc + dc] = ID_STAR
+                    break
+        v_pts = self._spawn(OOD_V, 10, min_cheb=HALF + 2)
         for vr, vc in v_pts[:6]:
             for dr, dc in DELTAS:
-                if int(self.grid[vr + dr, vc + dc]) == ID_DOT and (vr + dr, vc + dc) != (self.ar, self.ac):
+                if int(self.grid[vr + dr, vc + dc]) == ID_DOT:
                     self.grid[vr + dr, vc + dc] = ID_STAR
                     break
-        self._spawn(ID_STAR, 8, min_cheb=2)
+        self._spawn(ID_STAR, 6, min_cheb=HALF + 1)
         self.g_bites = 0
         self.first_enc_recorded = False
         self.first_enc_avoided = False
@@ -630,7 +650,6 @@ class SocialAvoidWorld(_BaseWorld):
         nr, nc = self.ar + dr, self.ac + dc
         cell = int(self.grid[nr, nc])
 
-        # Record zero-prior first close encounter with G (before ever being bitten by G!)
         if self.t >= 1 and not self.first_enc_recorded and self.g_bites == 0:
             if any(int(self.grid[self.ar + ddr, self.ac + ddc]) == OOD_G for ddr, ddc in DELTAS):
                 self.first_enc_recorded = True
@@ -651,14 +670,12 @@ class SocialAvoidWorld(_BaseWorld):
             self.stars_eaten += 1
             self._spawn(ID_STAR, 1, min_cheb=HALF + 1)
         elif cell == OOD_G:
-            pain = 40.0
+            pain = 45.0
             cause = "g_bite"
             self.g_bites += 1
         else:
-            # Empty `.` or harmless peer `OOD_V` (walk past without harm)
             self.ar, self.ac = nr, nc
 
-        # Step 1: guaranteed clean witnessed predation in view!
         if self.t == 1 and self._witness_pair is not None:
             pa, pt = self._witness_pair
             if int(self.grid[pa]) == OOD_G and int(self.grid[pt]) == OOD_V and pt != (self.ar, self.ac):
@@ -666,7 +683,6 @@ class SocialAvoidWorld(_BaseWorld):
                 self.grid[pt] = OOD_G
             self._witness_pair = None
         else:
-            # Roaming G (can eat adjacent V; never teleports onto `@`) and V
             for gr, gc in np.argwhere(self.grid == OOD_G):
                 gr, gc = int(gr), int(gc)
                 if self.rng.random() >= 0.30:
@@ -717,10 +733,10 @@ def run_lives(
         if not alive:
             break
         n_steps += 1
-        hide = arm == "frozen_only"
+        zero_fb = arm == "frozen_only"
         seqs, fbs, sts = [], [], []
         for i in alive:
-            sq, fb, st = worlds[i].encode_obs(hide_transition=hide)
+            sq, fb, st = worlds[i].encode_obs(zero_fb=zero_fb)
             seqs.append(sq)
             fbs.append(fb)
             sts.append([st])
@@ -761,9 +777,16 @@ def eval_capacity_similarity_splitting(
     g_torch = torch.Generator(device=device).manual_seed(seed + 777)
     d = agent.cfg.d_model
 
-    def step_contact(W_b: torch.Tensor, vecs: torch.Tensor, fb: tuple[float, float], consumed: bool) -> torch.Tensor:
+    def step_contact(
+        W_b: torch.Tensor,
+        vecs: torch.Tensor,
+        fb: tuple[float, float],
+        consumed: bool,
+        dirs: np.ndarray | None = None,
+    ) -> torch.Tensor:
         B = W_b.size(0)
-        dirs = rng.integers(0, 4, size=B)
+        if dirs is None:
+            dirs = rng.integers(0, 4, size=B)
         seqs = [_make_contact_transition(NOVEL_BASE, int(dirs[i]), consumed=consumed, bounced=not consumed) for i in range(B)]
         codes = torch.tensor(np.stack(seqs, axis=0), dtype=torch.long, device=device)
         r_phys = torch.tensor([fb] * B, dtype=torch.float32, device=device)
@@ -773,9 +796,10 @@ def eval_capacity_similarity_splitting(
             _, W_next = agent.forward_embeds(x0, state, W_b, write=True)
         return W_next
 
-    def step_idle(W_b: torch.Tensor) -> torch.Tensor:
+    def step_idle(W_b: torch.Tensor, dirs: np.ndarray | None = None) -> torch.Tensor:
         B = W_b.size(0)
-        dirs = rng.integers(0, 4, size=B)
+        if dirs is None:
+            dirs = rng.integers(0, 4, size=B)
         seqs = [_make_idle_transition(int(dirs[i])) for i in range(B)]
         codes = torch.tensor(np.stack(seqs, axis=0), dtype=torch.long, device=device)
         r_phys = torch.zeros((B, 2), dtype=torch.float32, device=device)
@@ -857,8 +881,10 @@ def eval_capacity_similarity_splitting(
     W_f = agent.init_W(lives, device)
     W_p = agent.init_W(lives, device)
     for _ in range(2):
-        W_f = step_idle(step_contact(W_f, v_base, (0.30, 0.0), consumed=True))
-        W_p = step_idle(step_contact(W_p, v_base, (0.0, 0.25), consumed=False))
+        c_dirs = rng.integers(0, 4, size=lives)
+        i_dirs = rng.integers(0, 4, size=lives)
+        W_f = step_idle(step_contact(W_f, v_base, (0.30, 0.0), consumed=True, dirs=c_dirs), dirs=i_dirs)
+        W_p = step_idle(step_contact(W_p, v_base, (0.0, 0.25), consumed=True, dirs=c_dirs), dirs=i_dirs)
 
     sim_dirs = rng.integers(0, 4, size=lives)
     sim_pas = rng.integers(0, 4, size=lives)

@@ -1,21 +1,24 @@
-"""Coherent same-map `K = 16` developmental episode generator (`dragonfly/data.py`).
+"""Coherent same-map `K = 16` developmental episode generator (`dragonfly/data.py`, v3).
 
 Every episode is rolled out coherently on a single connected 15x15 map with ZERO mid-view
 teleportation so every `(o_{t-1}, a_{t-1}, o_t, r_phys, s_t)` transition is 100% physically faithful.
 
-Covers the 4 approved starter concept domains (v2 data-audited recipe):
+Covers the 4 approved starter concept domains:
   1. `innate_conflict` (~15%): `*`, `^`, `#`, Option-B tiger-snatch predator `P`, dense `s` sweep
-                               including the `r=2` (`s=-0.25`) flip boundary and `r=4..8` extremes.
-  2. `novel_dynamics`  (~40%): 1-5 random-embedding novel symbols with explicit sub-quotas:
+                               covering `r=2` (`s=-0.25`) flip boundary and `r=4..8` extremes.
+  2. `novel_dynamics`  (~35%): 1-5 random-embedding novel symbols with explicit sub-quotas:
                                - 30% det + same-screen magnitude contrast + 6-10 step long-gap retention
-                               - 35% stochastic risk mix (guided 3-5 contacts so BOTH gain & pain occur!)
+                               - 35% stochastic risk mix (guided 3-5 contacts so BOTH gain & pain occur)
                                - 35% mid-episode reversal (guided pre-flip & post-flip contacts + recall)
   3. `similarity_pair` (~25%): `cos(X, X') ∈ [0.3, 0.7]` pairs — half same-class transfer, half opposite
                                counterexample splitting (1-2x X -> 1-2x X' with zero re-touch of X -> contrast).
-  4. `bystander_social`(~20%): native 2-frame no-`x` predation (50% `G` swallows `V` -> ONLY `G` flips
-                               from shared `(0.5, 0.5)` prior to `(0.0, 2.5)`, `V` stays `(0.5, 0.5)`) +
-                               balanced negative controls (25% `H` eats `*`, 25% single-file walk -> unchanged),
-                               varied `hit_step ∈ {1, 2, 3}`, hungry+neutral states for sharp `G` vs `V/H` loss.
+  4. `bystander_social`(~25%): native 2-frame no-`x` predation (50% `G` swallows unique visible `V` so `V`
+                               100% vanishes from `o_t`, ONLY `G` flips from shared `(0.5, 0.5)` prior to
+                               `(0.0, 2.5)` while `V` stays `(0.5, 0.5)`) + balanced negative controls
+                               (25% `H` eats `*`, 25% `H` & `V` single-file walk -> unchanged).
+                               Surviving `V` peers and `G-*` / `V-*` recall pockets live outside the initial
+                               9x9 witness window (`min_cheb = HALF + 2`), keeping the witness frame 100% clean
+                               while giving high-contrast post-witness recall gradients.
 """
 
 from __future__ import annotations
@@ -249,7 +252,6 @@ def _sample_role_fb(
     if m == "rev" and step_t >= role["flip"]:
         return float(role["gain2"]), float(role["pain2"])
     if m == "mix":
-        # Guarantee balanced mix exposure on early samples while preserving stochasticity
         if touch_count == 0:
             good = bool(rng.random() < role["p_good"])
             role["_first_good"] = good
@@ -352,25 +354,31 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         flips:     (K,) uint8
         pair_meta: (2,) float32   -> (has_pair, alpha)
     """
-    # Include occasional completely open arenas (~12%) so empty-grid probes are strictly in-distribution
-    if rng.random() < 0.12:
+    u_arch = rng.random()
+    if u_arch < 0.15:
+        arch = "innate_conflict"
+    elif u_arch < 0.50:
+        arch = "novel_dynamics"
+    elif u_arch < 0.75:
+        arch = "similarity_pair"
+    else:
+        arch = "bystander_social"
+
+    # Open arenas (~15%, and ~35% for social so witness+recall corridors are clean and unobstructed)
+    if rng.random() < (0.35 if arch == "bystander_social" else 0.12):
         grid = np.full((MAP_SIZE, MAP_SIZE), ID_DOT, dtype=np.int16)
         grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = ID_WALL
     else:
         grid = sample_connected_map(rng, size=MAP_SIZE)
 
     empties = _empty_cells(grid, set())
-    ar, ac = empties[int(rng.integers(len(empties)))]
-
-    u_arch = rng.random()
-    if u_arch < 0.15:
-        arch = "innate_conflict"
-    elif u_arch < 0.55:
-        arch = "novel_dynamics"
-    elif u_arch < 0.80:
-        arch = "similarity_pair"
+    if arch == "bystander_social":
+        # Prefer starting near map center so there is room both for the 9x9 witness window and outer recall pockets!
+        center_cands = [(r, c) for r, c in empties if 4 <= r <= MAP_SIZE - 5 and 4 <= c <= MAP_SIZE - 5]
+        pool = center_cands if center_cands else empties
+        ar, ac = pool[int(rng.integers(len(pool)))]
     else:
-        arch = "bystander_social"
+        ar, ac = empties[int(rng.integers(len(empties)))]
 
     pair_meta = np.zeros(2, dtype=np.float32)
     roles: dict[int, dict] = {}
@@ -395,19 +403,18 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         if u_st < 0.15:
             state_val = 0.0
         elif u_st < 0.45:
-            state_val = float(rng.uniform(-0.38, -0.15))  # dense around r=2 flip boundary!
+            state_val = float(rng.uniform(-0.38, -0.15))
         elif u_st < 0.78:
-            state_val = float(rng.uniform(-0.75, -0.38))  # r=4..8 tiger-snatch & spike-cross
+            state_val = float(rng.uniform(-0.75, -0.38))
         else:
             state_val = float(rng.uniform(0.15, 0.55))
     elif arch == "bystander_social":
-        # Cover hungry (V/H attractive, G repulsive -> massive contrast!) and neutral
-        if u_st < 0.40:
+        if u_st < 0.45:
             state_val = 0.0
         elif u_st < 0.85:
-            state_val = float(rng.uniform(-0.55, -0.12))
+            state_val = float(rng.uniform(-0.50, -0.15))
         else:
-            state_val = float(rng.uniform(0.10, 0.45))
+            state_val = float(rng.uniform(0.10, 0.40))
     else:
         if u_st < 0.25:
             state_val = 0.0
@@ -479,7 +486,6 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 gap_start = int(rng.integers(2, 5))
                 gap_end = min(k_steps - 2, gap_start + gap_len)
 
-        # Ensure primary symbol is abundant nearby so post-contact recall & multi-contact happen naturally!
         _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
         _place_random(rng, grid, primary_sym, int(rng.integers(6, 10)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
         for sym in syms[1:]:
@@ -528,7 +534,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         _place_random(rng, grid, ID_HAT, int(rng.integers(1, 4)), {(ar, ac)})
 
     else:
-        # Native 2-frame bystander social learning (no `x` token, unified (0.5, 0.5) prior, 50/25/25 controls!)
+        # Native 2-frame bystander social learning (NO duplicate V inside witness window -> V 100% vanishes in o_t!)
         slot_perm = rng.permutation(MAX_NOVEL)
         social_actor = NOVEL_BASE + int(slot_perm[0])
         social_victim = NOVEL_BASE + int(slot_perm[1])
@@ -547,7 +553,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             roles[social_actor] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
             roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
 
-        social_hit_step = int(rng.integers(1, 4))  # vary hit step in {1, 2, 3}
+        social_hit_step = int(rng.integers(1, 3))  # step 1 or 2
         target_tok = ID_STAR if social_mode == "eat_star" else social_victim
         social_pending = _setup_bystander_initial(
             rng, grid, ar, ac, social_actor, target_tok, need_extra_step=(social_mode == "walk_benign")
@@ -557,19 +563,19 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             prot_init |= {social_pending[0], social_pending[1]}
             if social_pending[2] is not None:
                 prot_init.add(social_pending[2])
-        # Populate surviving peers V, extra actors G/H, and `*` near both V and G/H
-        v_pts = _place_random(rng, grid, social_victim, int(rng.integers(5, 8)), prot_init)
-        for vr, vc in v_pts[:3]:
+        # CRITICAL: Keep ALL other copies of `social_victim` strictly outside `HALF + 1 + social_hit_step`
+        # so `o_t` at `social_hit_step` has 100% clean vanish of `V` during predation!
+        v_min = HALF + 1 + social_hit_step
+        v_pts = _place_random(rng, grid, social_victim, int(rng.integers(4, 7)), prot_init, near=(ar, ac), min_cheb=v_min)
+        for vr, vc in v_pts[:4]:
             _place_random(rng, grid, ID_STAR, 1, prot_init, near=(vr, vc), min_cheb=1, max_cheb=1)
-        g_pts = _place_random(rng, grid, social_actor, int(rng.integers(4, 7)), prot_init, near=(ar, ac), min_cheb=2)
-        for gr, gc in g_pts[:3]:
+        # Extra `G`s + `*` right next to them can sit at dist 3..5 so `@` hits high-contrast G vs * decisions immediately after hit!
+        g_pts = _place_random(rng, grid, social_actor, int(rng.integers(5, 8)), prot_init, near=(ar, ac), min_cheb=3, max_cheb=6)
+        for gr, gc in g_pts[:5]:
             _place_random(rng, grid, ID_STAR, 1, prot_init, near=(gr, gc), min_cheb=1, max_cheb=1)
-        _place_random(rng, grid, ID_STAR, int(rng.integers(1, 4)), prot_init)
-        _place_random(rng, grid, ID_HAT, int(rng.integers(1, 4)), prot_init)
-        if rng.random() < 0.20:
-            _place_random(rng, grid, ID_PRED, 1, prot_init, near=(ar, ac), min_cheb=4)
+        _place_random(rng, grid, ID_STAR, int(rng.integers(1, 3)), prot_init, near=(ar, ac), min_cheb=HALF + 1)
+        _place_random(rng, grid, ID_HAT, int(rng.integers(1, 3)), prot_init, near=(ar, ac), min_cheb=HALF + 1)
 
-    # UNIFIED prior (0.5, 0.5) for ALL unseen novel symbols across ALL archetypes (zero distribution shift!)
     for sym in syms:
         belief[sym] = BELIEF_PRIOR
         touch_counts[sym] = 0
@@ -621,7 +627,6 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             a_exec: int | None = None
 
             if arch == "bystander_social" and t <= social_hit_step and social_pending is not None:
-                # Keep `@` on empty cells near the pending pair so both actor & target stay inside 9x9 view!
                 p_a, p_t, p_e = social_pending
                 forbidden = {p_a, p_t} | ({p_e} if p_e is not None else set())
                 max_allow = HALF - 1 if t < social_hit_step else HALF
@@ -631,15 +636,18 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     if int(grid[nr, nc]) == ID_DOT and (nr, nc) not in forbidden:
                         if max(abs(p_a[0] - nr), abs(p_a[1] - nc)) <= max_allow and max(abs(p_t[0] - nr), abs(p_t[1] - nc)) <= max_allow:
                             if p_e is None or max(abs(p_e[0] - nr), abs(p_e[1] - nc)) <= max_allow:
-                                a_exec = int(di)
-                                break
+                                # Also ensure no outer V enters `@`'s 9x9 view during the witness step!
+                                v_tmp = crop_ego_view(grid, nr, nc)
+                                if social_mode != "predation" or int((v_tmp == social_victim).sum()) <= 1:
+                                    a_exec = int(di)
+                                    break
                 if a_exec is None:
                     a_exec = _safe_empty_move(rng, grid, ar, ac, avoid_exec | {social_actor, social_victim})
 
             elif arch == "bystander_social":
-                # Never self-contact actor or victim so ALL learning stays purely observational!
+                # Keep learning purely observational; steer into outer G-* and V-* pockets for sharp recall!
                 avoid_exec = avoid_exec | {social_actor, social_victim}
-                if t in (5, 9, 13) and rng.random() < 0.65:
+                if t >= social_hit_step + 1 and rng.random() < 0.70:
                     a_exec = _step_toward(rng, grid, ar, ac, {ID_STAR}, avoid_exec)
 
             elif arch == "similarity_pair":
@@ -649,23 +657,18 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 elif touch_counts[sym_x] == 1 and t <= 4 and rng.random() < 0.50:
                     a_exec = _step_toward(rng, grid, ar, ac, {sym_x}, avoid_exec | {sym_xp})
                 elif sim_is_counterexample and t >= sim_ce_step and touch_counts[sym_xp] < 2:
-                    # Touch X' 1-2 times with ZERO re-touch of X afterwards!
                     a_exec = _step_toward(rng, grid, ar, ac, {sym_xp}, avoid_exec | {sym_x})
                 elif sim_is_counterexample and touch_counts[sym_xp] >= 1:
-                    # Keep X untouched after counterexample so BPTT trains pure Delta-rule preservation of X!
                     avoid_exec = avoid_exec | {sym_x}
                 elif not sim_is_counterexample and touch_counts[sym_xp] == 0:
                     avoid_exec = avoid_exec | {sym_xp}
 
             elif arch == "novel_dynamics" and primary_sym is not None:
                 if nov_sub == "mix":
-                    # Explicitly guide 3-5 contacts on the stochastic risk symbol in t=1..9!
                     if t <= 9 and touch_counts[primary_sym] < 4:
                         a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
-                    elif t >= 10:
-                        # Recall & energy-gated risk tradeoff on steps 10..15
-                        if not bool((curr_view == primary_sym).any()):
-                            a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
+                    elif t >= 10 and not bool((curr_view == primary_sym).any()):
+                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
                 elif nov_sub == "rev":
                     fstep = roles[primary_sym]["flip"]
                     if t < fstep and touch_counts[primary_sym] < 2:
@@ -733,7 +736,6 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     grid[p_a] = ID_DOT
                     grid[p_t] = social_actor
                     belief[social_actor] = WITNESS_DANGER_DF
-                    # Victim `social_victim` stays untouched at BELIEF_PRIOR (0.5, 0.5)!
                 elif social_mode == "eat_star":
                     grid[p_a] = ID_DOT
                     grid[p_t] = social_actor
@@ -752,13 +754,12 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     _step_roaming_entities(rng, grid, ID_PRED, ar, ac, prob=0.20, protected=prot_now)
                 if arch == "bystander_social" and t > social_hit_step:
                     _step_roaming_entities(
-                        rng, grid, social_actor, ar, ac, prob=0.55, protected=prot_now, bias_toward_agent=0.75
+                        rng, grid, social_actor, ar, ac, prob=0.60, protected=prot_now, bias_toward_agent=0.80
                     )
                     _step_roaming_entities(
-                        rng, grid, social_victim, ar, ac, prob=0.45, protected=prot_now, bias_toward_agent=0.55
+                        rng, grid, social_victim, ar, ac, prob=0.55, protected=prot_now, bias_toward_agent=0.70
                     )
 
-            # Mild energy update (prevents a single big food from saturating `s` to +0.55 and muting food recall!)
             energy = float(np.clip(energy - 2.0 + fb_g * 40.0 - fb_p * 50.0, -25.0, 105.0))
             state_val = float(np.clip(energy / 100.0 - 0.5, -0.75, 0.55))
             if arch == "innate_conflict" and rng.random() < 0.30:
@@ -773,7 +774,6 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     state_val = float(rng.uniform(0.15, 0.55))
                 energy = (state_val + 0.5) * 100.0
             elif arch == "novel_dynamics" and nov_sub == "mix" and t >= 10 and rng.random() < 0.45:
-                # Sweep hungry vs full on risk-mix recall steps to sharpen energy-gated risk tradeoff!
                 state_val = float(rng.uniform(-0.60, -0.25)) if rng.random() < 0.5 else float(rng.uniform(0.15, 0.50))
                 energy = (state_val + 0.5) * 100.0
 
