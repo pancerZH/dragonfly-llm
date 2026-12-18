@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 506" width="1040" height="506" role="img" aria-label="dragonfly-llm three-component single-frame architecture">
+  <defs>
+    <style>
+      .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      .title { font-size: 17px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 11.5px; font-weight: 400; fill: #475569; }
+      .box-title { font-size: 12.2px; font-weight: 700; fill: #0F172A; }
+      .box-sub { font-size: 10px; fill: #334155; }
+      .box-eq { font-size: 9.8px; font-weight: 700; fill: #0F172A; }
+      .sec-label { font-size: 11px; font-weight: 700; }
+      .sec-meta { font-size: 9.8px; font-weight: 500; }
+      .small-note { font-size: 9.2px; fill: #475569; }
+      .badge-text { font-size: 8.6px; font-weight: 700; letter-spacing: 0.35px; }
+      .inv-title { font-size: 10.5px; font-weight: 700; fill: #0F172A; }
+      .inv-sub { font-size: 9.4px; fill: #475569; }
+      .plus { font-size: 17px; font-weight: 700; }
+      .sub { font-size: 7.8px; }
+    </style>
+
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background (clean on both GitHub light & dark themes) -->
+  <rect x="0.5" y="0.5" width="1039" height="505" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="font-sans title">dragonfly-llm · Three-Component Single-Frame Foundation</text>
+  <text x="28" y="54" class="font-sans subtitle">Frozen Transformer Base (4L, d = 384, ~6.5M)  +  Self-Writing Concept Matrix W<tspan class="sub" dy="2">fast</tspan><tspan dy="-2">  +  Continuous-State Residual Matrix M</tspan><tspan class="sub" dy="2">phys</tspan></text>
+  <line x1="28" y1="68" x2="1012" y2="68" stroke="#E2E8F0" stroke-width="1"/>
+
+  <!-- ================= MAIN FORWARD SPINE (y_center = 148) ================= -->
+
+  <!-- Input Frame x0 -->
+  <rect x="28" y="108" width="148" height="80" rx="10" fill="#F8FAFC" stroke="#64748B" stroke-width="1.5"/>
+  <text x="102" y="129" text-anchor="middle" class="font-sans box-title">Input Frame x₀</text>
+  <text x="102" y="147" text-anchor="middle" class="font-mono box-sub">x₀ ∈ R^(T × d)</text>
+  <text x="102" y="163" text-anchor="middle" class="font-mono small-note">o_{t-1}, a_{t-1}, o_t, r_phys</text>
+  <text x="102" y="178" text-anchor="middle" class="font-sans small-note">single-step · no history slots</text>
+
+  <!-- Arrow x0 -> Read (+) -->
+  <line x1="176" y1="148" x2="207" y2="148" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+  <!-- Concept Read (+) -->
+  <text x="224" y="96" text-anchor="middle" class="font-sans small-note" style="fill:#047857;font-weight:700;">Concept Read</text>
+  <text x="224" y="111" text-anchor="middle" class="font-mono small-note" style="fill:#047857;">x + (u W_t) V</text>
+  <circle cx="224" cy="148" r="15" fill="#ECFDF5" stroke="#059669" stroke-width="1.8"/>
+  <text x="224" y="154" text-anchor="middle" class="font-sans plus" fill="#047857">+</text>
+
+  <!-- Arrow Read (+) -> Base L0-L1 -->
+  <line x1="239" y1="148" x2="266" y2="148" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+  <!-- Component 1a: Frozen Base Blocks 0-1 -->
+  <rect x="268" y="108" width="154" height="80" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.6"/>
+  <rect x="313" y="99" width="64" height="16" rx="8" fill="#1D4ED8"/>
+  <text x="345" y="110" text-anchor="middle" class="font-sans badge-text" fill="#FFFFFF">FROZEN</text>
+  <text x="345" y="135" text-anchor="middle" class="font-sans box-title" style="fill:#1E3A8A;">① Base L0–L1</text>
+  <text x="345" y="155" text-anchor="middle" class="font-sans box-sub">RMSNorm · RoPE · GQA</text>
+  <text x="345" y="172" text-anchor="middle" class="font-sans box-sub">SwiGLU · bidir attention</text>
+
+  <!-- Split Layer Spine Segment (L0-L1 -> M_phys +) -->
+  <line x1="422" y1="148" x2="615" y2="148" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+  <!-- Split Layer Header & Ordering Pill -->
+  <text x="512" y="95" text-anchor="middle" class="font-mono small-note" style="fill:#0F172A;font-weight:700;">split_layer = 1 (h_split)</text>
+  <rect x="450" y="109" width="124" height="19" rx="9.5" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="512" y="121.5" text-anchor="middle" class="font-sans badge-text" fill="#334155">① FACT  →  ② DRIVE</text>
+
+  <!-- Tap ① dot -->
+  <circle cx="472" cy="148" r="4" fill="#059669"/>
+  <!-- Tap h dot -->
+  <circle cx="592" cy="148" r="3.5" fill="#D97706"/>
+
+  <!-- State Modulate (+) -->
+  <text x="632" y="96" text-anchor="middle" class="font-sans small-note" style="fill:#B45309;font-weight:700;">State Modulate</text>
+  <text x="632" y="111" text-anchor="middle" class="font-mono small-note" style="fill:#B45309;">h + Δh(h, s)</text>
+  <circle cx="632" cy="148" r="15" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>
+  <text x="632" y="154" text-anchor="middle" class="font-sans plus" fill="#B45309">+</text>
+
+  <!-- Arrow M_phys (+) -> Base L2-L3 -->
+  <line x1="647" y1="148" x2="676" y2="148" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+  <!-- Component 1b: Frozen Base Blocks 2-3 -->
+  <rect x="678" y="108" width="154" height="80" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.6"/>
+  <rect x="723" y="99" width="64" height="16" rx="8" fill="#1D4ED8"/>
+  <text x="755" y="110" text-anchor="middle" class="font-sans badge-text" fill="#FFFFFF">FROZEN</text>
+  <text x="755" y="135" text-anchor="middle" class="font-sans box-title" style="fill:#1E3A8A;">① Base L2–L3</text>
+  <text x="755" y="155" text-anchor="middle" class="font-sans box-sub">Blocks 2–3 + RMSNorm</text>
+  <text x="755" y="172" text-anchor="middle" class="font-mono small-note">readout h_out[:, -1]</text>
+
+  <!-- Arrow Base L2-L3 -> Action Logits -->
+  <line x1="832" y1="148" x2="860" y2="148" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+  <!-- Action Logits -->
+  <rect x="862" y="108" width="150" height="80" rx="10" fill="#F8FAFC" stroke="#64748B" stroke-width="1.5"/>
+  <text x="937" y="129" text-anchor="middle" class="font-sans box-title">Action Logits</text>
+  <text x="937" y="147" text-anchor="middle" class="font-mono box-sub">action_head(h_out)</text>
+  <text x="937" y="163" text-anchor="middle" class="font-sans small-note">train: BPTT action CE</text>
+  <text x="937" y="178" text-anchor="middle" class="font-mono small-note">+ λ · mean(∑g_raw)</text>
+
+
+  <!-- ================= LOWER PANEL LEFT: COMPONENT 2 (W_fast) ================= -->
+  <rect x="28" y="246" width="520" height="176" rx="12" fill="#F0FDF9" stroke="#10B981" stroke-width="1.5"/>
+  <!-- Bottom title band inside W_fast panel -->
+  <path d="M 28.75 386 H 547.25 V 410 A 11.25 11.25 0 0 1 536 421.25 H 40 A 11.25 11.25 0 0 1 28.75 410 Z" fill="#D1FAE5"/>
+  <line x1="28" y1="386" x2="548" y2="386" stroke="#A7F3D0" stroke-width="1"/>
+  <text x="42" y="408" class="font-sans sec-label" fill="#065F46">② Concept Matrix W<tspan class="sub" dy="2">fast</tspan><tspan dy="-2"> ∈ R</tspan><tspan class="sub" dy="-3">d×k</tspan></text>
+  <text x="534" y="408" text-anchor="end" class="font-mono sec-meta" fill="#047857">W₀ = 0 · k = 4 or 8 · ~6.5K params</text>
+
+  <!-- W_t State Box -->
+  <rect x="44" y="262" width="198" height="108" rx="8" fill="#FFFFFF" stroke="#10B981" stroke-width="1.3"/>
+  <text x="143" y="283" text-anchor="middle" class="font-sans box-title" style="fill:#065F46;">Memory State W_t</text>
+  <text x="143" y="303" text-anchor="middle" class="font-mono box-sub">key u = norm(x₀)</text>
+  <text x="143" y="323" text-anchor="middle" class="font-mono box-eq" style="fill:#047857;">read: (u W_t) V_concept</text>
+  <text x="143" y="343" text-anchor="middle" class="font-sans small-note">uniform across all T tokens</text>
+  <text x="143" y="357" text-anchor="middle" class="font-sans small-note">zero token whitelist · W₀ = 0</text>
+
+  <!-- ConceptWriteHead Box -->
+  <rect x="302" y="262" width="230" height="108" rx="8" fill="#FFFFFF" stroke="#10B981" stroke-width="1.3"/>
+  <text x="417" y="283" text-anchor="middle" class="font-sans box-title" style="fill:#065F46;">WriteHead (Delta-Rule)</text>
+  <text x="417" y="303" text-anchor="middle" class="font-mono box-eq" style="fill:#047857;">W_{t+1} = W_t + uᵀ(g⊙(v−uW_t))</text>
+  <text x="417" y="323" text-anchor="middle" class="font-mono box-sub">v = v_raw / √(1 + ‖v_raw‖²)</text>
+  <text x="417" y="341" text-anchor="middle" class="font-mono box-sub">g = g_raw / max(1, ∑g_raw)</text>
+  <text x="417" y="358" text-anchor="middle" class="font-sans small-note">‖v‖ &lt; 1 · ∑g_j ≤ 1 · no dead zone</text>
+
+  <!-- Bidirectional arrows between W_t and WriteHead -->
+  <line x1="242" y1="300" x2="300" y2="300" stroke="#059669" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+  <text x="272" y="293" text-anchor="middle" class="font-mono small-note" style="fill:#047857;">W_t, u</text>
+  <line x1="302" y1="334" x2="244" y2="334" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <text x="272" y="327" text-anchor="middle" class="font-mono small-note" style="fill:#047857;font-weight:700;">W_{t+1}</text>
+  <text x="272" y="348" text-anchor="middle" class="font-sans small-note" style="fill:#047857;">next step</text>
+
+  <!-- Vertical Connectors for W_fast -->
+  <!-- Key u from x0 (x=102) straight down to W_t -->
+  <line x1="102" y1="188" x2="102" y2="260" stroke="#059669" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-teal)"/>
+  <rect x="58" y="208" width="88" height="18" rx="4" fill="#FFFFFF"/>
+  <text x="102" y="220" text-anchor="middle" class="font-mono small-note" style="fill:#047857;">u = norm(x₀)</text>
+
+  <!-- Read from W_t (x=224) straight up to Read (+) -->
+  <line x1="224" y1="262" x2="224" y2="165" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <rect x="184" y="208" width="80" height="18" rx="4" fill="#FFFFFF"/>
+  <text x="224" y="220" text-anchor="middle" class="font-mono small-note" style="fill:#047857;">(u W_t) V</text>
+
+  <!-- Tap ① h_split (x=472) straight down to WriteHead -->
+  <line x1="472" y1="152" x2="472" y2="260" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <rect x="387" y="207" width="170" height="20" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.1"/>
+  <text x="472" y="220" text-anchor="middle" class="font-sans badge-text" fill="#047857">① WRITE (BEFORE M_phys)</text>
+
+
+  <!-- ================= LOWER PANEL RIGHT: COMPONENT 3 (M_phys) ================= -->
+  <rect x="570" y="246" width="442" height="176" rx="12" fill="#FFFDF5" stroke="#F59E0B" stroke-width="1.5"/>
+  <!-- Bottom title band inside M_phys panel -->
+  <path d="M 570.75 386 H 1011.25 V 410 A 11.25 11.25 0 0 1 1000 421.25 H 582 A 11.25 11.25 0 0 1 570.75 410 Z" fill="#FEF3C7"/>
+  <line x1="570" y1="386" x2="1012" y2="386" stroke="#FDE68A" stroke-width="1"/>
+  <text x="584" y="408" class="font-sans sec-label" fill="#92400E">③ Continuous-State Matrix M<tspan class="sub" dy="2">phys</tspan></text>
+  <text x="998" y="408" text-anchor="end" class="font-mono sec-meta" fill="#B45309">M = 2, r = 8 · ~12.3K params</text>
+
+  <!-- M_phys Computation Box -->
+  <rect x="582" y="262" width="242" height="108" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
+  <text x="703" y="283" text-anchor="middle" class="font-sans box-title" style="fill:#92400E;">Low-Rank Modulation</text>
+  <text x="703" y="303" text-anchor="middle" class="font-mono box-eq" style="fill:#B45309;">Δh = ∑_m c_m(s) · ((h R_m) L_mᵀ)</text>
+  <text x="703" y="324" text-anchor="middle" class="font-mono box-sub">c(s) = φ(s − s₀) ∈ R^M</text>
+  <text x="703" y="342" text-anchor="middle" class="font-mono small-note" style="fill:#92400E;font-weight:700;">neutral identity: c(s₀) == 0.0</text>
+  <text x="703" y="358" text-anchor="middle" class="font-sans small-note">unconstrained low-rank channels</text>
+
+  <!-- Internal State s Box -->
+  <rect x="856" y="272" width="140" height="88" rx="8" fill="#FEF3C7" stroke="#D97706" stroke-width="1.4"/>
+  <text x="926" y="295" text-anchor="middle" class="font-sans box-title" style="fill:#92400E;">Internal State s</text>
+  <text x="926" y="315" text-anchor="middle" class="font-mono box-sub">s ∈ R^(m_s)</text>
+  <text x="926" y="334" text-anchor="middle" class="font-sans small-note" style="fill:#92400E;font-weight:700;">kept OUT of</text>
+  <text x="926" y="348" text-anchor="middle" class="font-sans small-note" style="fill:#92400E;font-weight:700;">token sequence</text>
+
+  <!-- Arrow s -> M_phys -->
+  <line x1="856" y1="316" x2="826" y2="316" stroke="#D97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <text x="841" y="309" text-anchor="middle" class="font-mono small-note" style="fill:#B45309;font-weight:700;">s</text>
+
+  <!-- Vertical Connectors for M_phys -->
+  <!-- Tap h into M_phys (x=592) -->
+  <line x1="592" y1="152" x2="592" y2="260" stroke="#D97706" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+  <rect x="580" y="208" width="24" height="18" rx="4" fill="#FFFFFF"/>
+  <text x="592" y="220" text-anchor="middle" class="font-mono small-note" style="fill:#B45309;">h</text>
+
+  <!-- Residual Δh from M_phys (x=632) straight up to (+) -->
+  <line x1="632" y1="262" x2="632" y2="165" stroke="#D97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <rect x="642" y="207" width="144" height="20" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.1"/>
+  <text x="714" y="220" text-anchor="middle" class="font-sans badge-text" fill="#B45309">② MODULATE Δh(h, s)</text>
+
+
+  <!-- ================= BOTTOM CORE INVARIANTS STRIP ================= -->
+  <rect x="28" y="438" width="237" height="50" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="41" y="457" class="font-sans inv-title">1. Base Frozen During Life</text>
+  <text x="41" y="475" class="font-sans inv-sub">All lifetime adaptation in W<tspan class="sub" dy="2">fast</tspan><tspan dy="-2"> &amp; M</tspan><tspan class="sub" dy="2">phys</tspan></text>
+
+  <rect x="277" y="438" width="237" height="50" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="290" y="457" class="font-sans inv-title">2. Bounded Contractive Write</text>
+  <text x="290" y="475" class="font-sans inv-sub">‖v‖ &lt; 1 and ∑g<tspan class="sub" dy="2">j</tspan><tspan dy="-2"> ≤ 1 prevent long drift</tspan></text>
+
+  <rect x="526" y="438" width="237" height="50" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="539" y="457" class="font-sans inv-title">3. Fact Before Drive</text>
+  <text x="539" y="475" class="font-sans inv-sub">WriteHead runs strictly before M<tspan class="sub" dy="2">phys</tspan></text>
+
+  <rect x="775" y="438" width="237" height="50" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="788" y="457" class="font-sans inv-title">4. Single-Frame, State-Isolated</text>
+  <text x="788" y="475" class="font-sans inv-sub">Zero history slots; s only enters M<tspan class="sub" dy="2">phys</tspan></text>
+</svg>

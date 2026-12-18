@@ -6,6 +6,8 @@ No event-history slots, no external search tree, no world model, no auxiliary va
 
 ## Architecture
 
+![dragonfly-llm three-component architecture](assets/architecture.svg)
+
 Every step is a single forward pass on the current frame `x_0 ∈ R^(T × d)` (optional continuous immediate feedback projected into `x_0`) and the current continuous internal physiological state `s ∈ R^(m_s)` (kept **out** of the token sequence):
 
 1. **Frozen-at-life Transformer Base** (`dragonfly/model.py`):
