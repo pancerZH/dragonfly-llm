@@ -1,0 +1,764 @@
+"""Coherent same-map `K = 16` developmental episode generator (`dragonfly/data.py`).
+
+Every episode is rolled out coherently on a single connected 15x15 map with ZERO mid-view
+teleportation so every `(o_{t-1}, a_{t-1}, o_t, r_phys, s_t)` transition is 100% physically faithful.
+
+Covers the 4 approved starter concept domains:
+  1. `innate_conflict` (~15%): `*`, `^`, `#`, Option-B tiger-snatch predator `P`, continuous state `s`.
+  2. `novel_dynamics`  (~40%): 1-5 random-embedding novel symbols covering deterministic food/poison/neutral,
+                               same-screen magnitude contrast, stochastic risk mix, mid-episode reversal,
+                               and 6-10 step long-gap retention (strict causal EMA belief, zero leakage).
+  3. `similarity_pair` (~25%): `cos(X, X') ∈ [0.3, 0.7]` pairs — half same-class transfer, half opposite
+                               counterexample splitting (same-screen head-to-head contrast after counterexample).
+  4. `bystander_social`(~20%): native 2-frame no-`x` predation (`G` moves onto adjacent `V`, `V` vanishes,
+                               `r_phys = (0, 0)`) + negative controls (`H` eats `*`, single-file walk).
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ProcessPoolExecutor
+import numpy as np
+
+from dragonfly.env import (
+    DELTAS,
+    HALF,
+    ID_DOT,
+    ID_HAT,
+    ID_PRED,
+    ID_STAR,
+    ID_WALL,
+    MAX_NOVEL,
+    NOVEL_BASE,
+    SEQ_LEN,
+    bfs_grid,
+    crop_ego_view,
+    encode_transition,
+    optimal_action_mask,
+    sample_connected_map,
+    score_view,
+)
+
+MAP_SIZE = 15
+BELIEF_PRIOR = (0.5, 0.5)
+BELIEF_EMA_ALPHA = 0.65
+WITNESS_DANGER_DF = (0.0, 2.2)
+NEUTRAL_DF = (0.0, 0.0)
+
+
+def _empty_cells(grid: np.ndarray, exclude: set[tuple[int, int]]) -> list[tuple[int, int]]:
+    pts = np.argwhere(grid == ID_DOT)
+    return [(int(r), int(c)) for r, c in pts if (int(r), int(c)) not in exclude]
+
+
+def _place_random(
+    rng: np.random.Generator,
+    grid: np.ndarray,
+    code: int,
+    count: int,
+    exclude: set[tuple[int, int]],
+    *,
+    near: tuple[int, int] | None = None,
+    max_cheb: int | None = None,
+    min_cheb: int = 1,
+) -> list[tuple[int, int]]:
+    cands = _empty_cells(grid, exclude)
+    if near is not None:
+        nr, nc = near
+        cands = [
+            (r, c)
+            for r, c in cands
+            if max(abs(r - nr), abs(c - nc)) >= min_cheb
+            and (max_cheb is None or max(abs(r - nr), abs(c - nc)) <= max_cheb)
+        ]
+    if not cands:
+        return []
+    rng.shuffle(cands)
+    placed = []
+    for r, c in cands[:count]:
+        grid[r, c] = code
+        placed.append((r, c))
+    return placed
+
+
+def _step_toward(
+    rng: np.random.Generator,
+    grid: np.ndarray,
+    ar: int,
+    ac: int,
+    targets: set[int],
+    avoid: set[int],
+) -> int | None:
+    """BFS on the full map to take 1 legal step toward the nearest cell in `targets`."""
+    t_pos = np.argwhere(np.isin(grid, list(targets)))
+    if len(t_pos) == 0:
+        return None
+    best_act = None
+    best_d = 10**9
+    for di in rng.permutation(4):
+        dr, dc = DELTAS[int(di)]
+        nr, nc = ar + dr, ac + dc
+        cell = int(grid[nr, nc])
+        if cell == ID_WALL or cell in avoid:
+            continue
+        if cell in targets:
+            return int(di)
+        dist = bfs_grid(grid, nr, nc, {ID_WALL} | avoid)
+        for tr, tc in t_pos:
+            d = int(dist[int(tr), int(tc)])
+            if 0 <= d < best_d:
+                best_d = d
+                best_act = int(di)
+    return best_act
+
+
+def _safe_empty_move(
+    rng: np.random.Generator,
+    grid: np.ndarray,
+    ar: int,
+    ac: int,
+    avoid: set[int],
+    prefer_empty: bool = True,
+) -> int:
+    """Pick a legal move avoiding `avoid`, preferring empty `.` (or innate `*`/`^`)."""
+    empty_dirs, fallback_dirs = [], []
+    for di in rng.permutation(4):
+        dr, dc = DELTAS[int(di)]
+        cell = int(grid[ar + dr, ac + dc])
+        if cell == ID_WALL or cell in avoid:
+            continue
+        if cell == ID_DOT:
+            empty_dirs.append(int(di))
+        else:
+            fallback_dirs.append(int(di))
+    if prefer_empty and empty_dirs:
+        return empty_dirs[0]
+    if fallback_dirs:
+        return fallback_dirs[0]
+    if empty_dirs:
+        return empty_dirs[0]
+    for di in rng.permutation(4):
+        dr, dc = DELTAS[int(di)]
+        cell = int(grid[ar + dr, ac + dc])
+        if cell != ID_WALL and cell != ID_PRED:
+            return int(di)
+    return 0
+
+
+def _inject_conflict_at(
+    rng: np.random.Generator,
+    grid: np.ndarray,
+    cr: int,
+    cc: int,
+    kind: str,
+) -> bool:
+    """Place a spike-guarded, Option-B tiger-snatch, or pred-block `*` pattern anchored at `(cr, cc)`."""
+    h, w = grid.shape
+    for di in rng.permutation(4):
+        dr, dc = DELTAS[int(di)]
+        r1, c1 = cr + dr, cc + dc
+        r2, c2 = cr + 2 * dr, cc + 2 * dc
+        if not (1 <= r2 < h - 1 and 1 <= c2 < w - 1):
+            continue
+        if int(grid[r1, c1]) != ID_DOT or int(grid[r2, c2]) != ID_DOT:
+            continue
+        if kind == "spike_guard":
+            grid[r1, c1] = ID_HAT
+            grid[r2, c2] = ID_STAR
+            return True
+        if kind == "tiger_snatch":
+            grid[r1, c1] = ID_STAR
+            grid[r2, c2] = ID_PRED
+            return True
+        if kind == "pred_block":
+            grid[r1, c1] = ID_PRED
+            grid[r2, c2] = ID_STAR
+            return True
+    return False
+
+
+def _make_novel_role(rng: np.random.Generator, mode_override: str | None = None, k_steps: int = 16) -> dict:
+    """Create environment dynamics profile for one novel placeholder symbol."""
+    if mode_override is None:
+        u = rng.random()
+        if u < 0.28:
+            mode = "det_food"
+        elif u < 0.54:
+            mode = "det_poison"
+        elif u < 0.66:
+            mode = "neutral"
+        elif u < 0.86:
+            mode = "mix"
+        else:
+            mode = "rev"
+    else:
+        mode = mode_override
+
+    if mode == "det_food":
+        g = float(rng.uniform(0.15, 0.55))
+        return {"mode": "det_food", "gain": g, "pain": 0.0, "consume": True, "solid": False, "flip": -1}
+    if mode == "det_poison":
+        p = float(rng.uniform(0.15, 0.60))
+        solid = bool(rng.random() < 0.45)
+        return {"mode": "det_poison", "gain": 0.0, "pain": p, "consume": False, "solid": solid, "flip": -1}
+    if mode == "neutral":
+        return {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": bool(rng.random() < 0.5), "solid": False, "flip": -1}
+    if mode == "mix":
+        p_good = float(rng.uniform(0.25, 0.75))
+        g = float(rng.uniform(0.25, 0.45))
+        p = float(rng.uniform(0.20, 0.60))
+        both = bool(rng.random() < 0.15)
+        return {
+            "mode": "both" if both else "mix",
+            "p_good": p_good,
+            "gain": g,
+            "pain": p,
+            "consume": True,
+            "solid": False,
+            "flip": -1,
+        }
+    flip = int(rng.integers(5, max(6, k_steps - 4)))
+    if rng.random() < 0.70:
+        g1 = float(rng.uniform(0.25, 0.45)) if rng.random() < 0.70 else 0.0
+        p2 = float(rng.uniform(0.25, 0.55))
+        return {
+            "mode": "rev",
+            "gain": g1, "pain": 0.0,
+            "gain2": 0.0, "pain2": p2,
+            "consume": False, "solid": bool(rng.random() < 0.4), "flip": flip,
+        }
+    p1 = float(rng.uniform(0.20, 0.45))
+    g2 = float(rng.uniform(0.25, 0.50))
+    return {
+        "mode": "rev",
+        "gain": 0.0, "pain": p1,
+        "gain2": g2, "pain2": 0.0,
+        "consume": False, "solid": False, "flip": flip,
+    }
+
+
+def _sample_role_fb(rng: np.random.Generator, role: dict, step_t: int) -> tuple[float, float]:
+    m = role["mode"]
+    if m == "rev" and step_t >= role["flip"]:
+        return float(role["gain2"]), float(role["pain2"])
+    if m == "mix":
+        return (float(role["gain"]), 0.0) if rng.random() < role["p_good"] else (0.0, float(role["pain"]))
+    if m == "both":
+        return float(role["gain"]), float(role["pain"])
+    return float(role["gain"]), float(role["pain"])
+
+
+def _step_roaming_entities(
+    rng: np.random.Generator,
+    grid: np.ndarray,
+    code: int,
+    ar: int,
+    ac: int,
+    prob: float,
+    protected: set[tuple[int, int]] | None = None,
+    bias_toward_agent: float = 0.0,
+) -> None:
+    """Occasionally move entities of `code` by 1 step onto empty `.` (never onto `@` or protected cells)."""
+    pos_list = np.argwhere(grid == code)
+    prot = protected or set()
+    for pr, pc in pos_list:
+        pr, pc = int(pr), int(pc)
+        if (pr, pc) in prot or rng.random() >= prob:
+            continue
+        cur_d = abs(pr - ar) + abs(pc - ac)
+        cands = []
+        for di in rng.permutation(4):
+            dr, dc = DELTAS[int(di)]
+            nr, nc = pr + dr, pc + dc
+            if (nr, nc) != (ar, ac) and (nr, nc) not in prot and int(grid[nr, nc]) == ID_DOT:
+                cands.append((abs(nr - ar) + abs(nc - ac), nr, nc))
+        if not cands:
+            continue
+        if bias_toward_agent > 0.0 and cur_d > 1 and rng.random() < bias_toward_agent:
+            cands.sort(key=lambda x: x[0])
+        _, nr, nc = cands[0]
+        grid[pr, pc] = ID_DOT
+        grid[nr, nc] = code
+
+
+def _setup_bystander_initial(
+    rng: np.random.Generator,
+    grid: np.ndarray,
+    ar: int,
+    ac: int,
+    actor_code: int,
+    target_code: int,
+    *,
+    need_extra_step: bool = False,
+) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int] | None] | None:
+    """Place `(p_actor, p_target)` adjacent strictly inside Chebyshev dist `2..3` of `(ar, ac)` at t=0.
+
+    Because max Chebyshev distance is <= 3, after `@` moves by 1 cell in ANY direction on step 1,
+    `p_target` is guaranteed to remain strictly inside `@`'s 9x9 view (`<= 4`).
+    """
+    h, w = grid.shape
+    cands = []
+    for r in range(max(1, ar - 3), min(h - 1, ar + 4)):
+        for c in range(max(1, ac - 3), min(w - 1, ac + 4)):
+            if max(abs(r - ar), abs(c - ac)) < 2 or int(grid[r, c]) != ID_DOT:
+                continue
+            for dr, dc in DELTAS:
+                r2, c2 = r + dr, c + dc
+                if not (1 <= r2 < h - 1 and 1 <= c2 < w - 1):
+                    continue
+                if max(abs(r2 - ar), abs(c2 - ac)) < 2 or max(abs(r2 - ar), abs(c2 - ac)) > 3:
+                    continue
+                if int(grid[r2, c2]) != ID_DOT:
+                    continue
+                if need_extra_step:
+                    r3, c3 = r2 + dr, c2 + dc
+                    if not (1 <= r3 < h - 1 and 1 <= c3 < w - 1):
+                        continue
+                    if max(abs(r3 - ar), abs(c3 - ac)) < 1 or max(abs(r3 - ar), abs(c3 - ac)) > 3:
+                        continue
+                    if int(grid[r3, c3]) != ID_DOT:
+                        continue
+                    cands.append(((r, c), (r2, c2), (r3, c3)))
+                else:
+                    cands.append(((r, c), (r2, c2), None))
+    if not cands:
+        return None
+    p_a, p_t, p_e = cands[int(rng.integers(len(cands)))]
+    grid[p_a] = actor_code
+    grid[p_t] = target_code
+    return p_a, p_t, p_e
+
+
+def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
+    """Roll out one coherent, zero-teleportation `k_steps` trajectory on a single 15x15 connected map.
+
+    Returns:
+        codes:     (K, SEQ_LEN) int16
+        r_phys:    (K, 2) float32
+        states:    (K, 1) float32
+        acts:      (K,) uint8
+        opts:      (K, 4) uint8
+        flips:     (K,) uint8
+        pair_meta: (2,) float32   -> (has_pair, alpha)
+    """
+    grid = sample_connected_map(rng, size=MAP_SIZE)
+    empties = _empty_cells(grid, set())
+    ar, ac = empties[int(rng.integers(len(empties)))]
+
+    u_arch = rng.random()
+    if u_arch < 0.15:
+        arch = "innate_conflict"
+    elif u_arch < 0.55:
+        arch = "novel_dynamics"
+    elif u_arch < 0.80:
+        arch = "similarity_pair"
+    else:
+        arch = "bystander_social"
+
+    pair_meta = np.zeros(2, dtype=np.float32)
+    roles: dict[int, dict] = {}
+    syms: list[int] = []
+    belief: dict[int, tuple[float, float]] = {}
+    touched: dict[int, bool] = {}
+
+    sim_is_counterexample = False
+    sim_ce_step = -1
+    long_gap_sym: int | None = None
+    gap_start = gap_end = -1
+    social_mode = "none"
+    social_hit_step = -1
+    social_pending: tuple[tuple[int, int], tuple[int, int], tuple[int, int] | None] | None = None
+    social_actor = social_victim = -1
+
+    # Continuous initial energy / state covering full [r=0.25 .. r=8] spectrum
+    u_st = rng.random()
+    if arch == "innate_conflict":
+        if u_st < 0.20:
+            state_val = 0.0
+        elif u_st < 0.65:
+            state_val = float(rng.uniform(-0.75, -0.20))
+        else:
+            state_val = float(rng.uniform(0.15, 0.55))
+    else:
+        if u_st < 0.25:
+            state_val = 0.0
+        elif u_st < 0.50:
+            state_val = float(rng.uniform(-0.75, -0.35))
+        else:
+            state_val = float(rng.uniform(-0.45, 0.55))
+    energy = (state_val + 0.5) * 100.0
+
+    # --- All initial map placement happens at t=0 (zero mid-view teleportation) ---
+    if arch == "innate_conflict":
+        n_nov = int(rng.integers(0, 3))
+        slot_perm = rng.permutation(MAX_NOVEL)
+        for i in range(n_nov):
+            sym = NOVEL_BASE + int(slot_perm[i])
+            syms.append(sym)
+            roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+        ckind = ("spike_guard", "tiger_snatch", "pred_block")[int(rng.integers(3))]
+        _inject_conflict_at(rng, grid, ar, ac, ckind)
+        # Plant 2 more conflict pockets nearby so later steps hit additional conflicts naturally
+        for _ in range(2):
+            c_pts = _empty_cells(grid, {(ar, ac)})
+            if c_pts:
+                pr, pc = c_pts[int(rng.integers(len(c_pts)))]
+                _inject_conflict_at(rng, grid, pr, pc, ("spike_guard", "tiger_snatch", "pred_block")[int(rng.integers(3))])
+        _place_random(rng, grid, ID_STAR, int(rng.integers(3, 7)), {(ar, ac)})
+        _place_random(rng, grid, ID_HAT, int(rng.integers(3, 7)), {(ar, ac)})
+        _place_random(rng, grid, ID_PRED, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=3)
+        for sym in syms:
+            _place_random(rng, grid, sym, int(rng.integers(2, 4)), {(ar, ac)})
+
+    elif arch == "novel_dynamics":
+        n_nov = int(rng.integers(1, 6))  # 1..5 novel symbols
+        slot_perm = rng.permutation(MAX_NOVEL)
+        syms = [NOVEL_BASE + int(slot_perm[i]) for i in range(n_nov)]
+
+        if n_nov >= 2 and rng.random() < 0.35:
+            if rng.random() < 0.5:
+                roles[syms[0]] = {"mode": "det_food", "gain": float(rng.uniform(0.14, 0.22)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
+                roles[syms[1]] = {"mode": "det_food", "gain": float(rng.uniform(0.42, 0.55)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
+            else:
+                roles[syms[0]] = {"mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.14, 0.22)), "consume": False, "solid": False, "flip": -1}
+                roles[syms[1]] = {"mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.45, 0.60)), "consume": False, "solid": True, "flip": -1}
+            for sym in syms[2:]:
+                roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+        else:
+            for sym in syms:
+                roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+
+        if rng.random() < 0.35:
+            long_gap_sym = syms[0]
+            gap_len = int(rng.integers(6, 11))
+            gap_start = int(rng.integers(2, 5))
+            gap_end = min(k_steps - 2, gap_start + gap_len)
+
+        _place_random(rng, grid, syms[0], 1, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
+        for sym in syms:
+            _place_random(rng, grid, sym, int(rng.integers(4, 7)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
+        _place_random(rng, grid, ID_STAR, int(rng.integers(4, 8)), {(ar, ac)})
+        _place_random(rng, grid, ID_HAT, int(rng.integers(3, 6)), {(ar, ac)})
+        if rng.random() < 0.35:
+            _place_random(rng, grid, ID_PRED, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=3)
+
+    elif arch == "similarity_pair":
+        alpha = float(rng.uniform(0.30, 0.70))
+        pair_meta[0] = 1.0
+        pair_meta[1] = alpha
+        sym_x = NOVEL_BASE + 0
+        sym_xp = NOVEL_BASE + 1
+        extra_n = int(rng.integers(0, 3))
+        syms = [sym_x, sym_xp] + [NOVEL_BASE + 2 + i for i in range(extra_n)]
+
+        x_is_food = bool(rng.random() < 0.5)
+        sim_is_counterexample = bool(rng.random() < 0.5)
+        if x_is_food:
+            roles[sym_x] = {"mode": "det_food", "gain": float(rng.uniform(0.28, 0.45)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
+            if sim_is_counterexample:
+                roles[sym_xp] = {"mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.28, 0.50)), "consume": False, "solid": False, "flip": -1}
+            else:
+                roles[sym_xp] = {"mode": "det_food", "gain": roles[sym_x]["gain"], "pain": 0.0, "consume": True, "solid": False, "flip": -1}
+        else:
+            roles[sym_x] = {"mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.25, 0.50)), "consume": False, "solid": False, "flip": -1}
+            if sim_is_counterexample:
+                roles[sym_xp] = {"mode": "det_food", "gain": float(rng.uniform(0.30, 0.48)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
+            else:
+                roles[sym_xp] = {"mode": "det_poison", "gain": 0.0, "pain": roles[sym_x]["pain"], "consume": False, "solid": False, "flip": -1}
+        for sym in syms[2:]:
+            roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+
+        sim_ce_step = int(rng.integers(5, 10)) if sim_is_counterexample else -1
+
+        # Plant X nearby for early contact, and abundant paired (X, X') clusters across the map
+        _place_random(rng, grid, sym_x, 1, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
+        xs = _place_random(rng, grid, sym_x, 5, {(ar, ac)}, near=(ar, ac), min_cheb=2)
+        for xr, xc in xs[:3]:
+            _place_random(rng, grid, sym_xp, 1, {(ar, ac)}, near=(xr, xc), min_cheb=1, max_cheb=2)
+        _place_random(rng, grid, sym_xp, 3, {(ar, ac)}, near=(ar, ac), min_cheb=2)
+        for sym in syms[2:]:
+            _place_random(rng, grid, sym, int(rng.integers(2, 4)), {(ar, ac)})
+        _place_random(rng, grid, ID_STAR, int(rng.integers(2, 5)), {(ar, ac)})
+        _place_random(rng, grid, ID_HAT, int(rng.integers(2, 5)), {(ar, ac)})
+
+    else:
+        slot_perm = rng.permutation(MAX_NOVEL)
+        social_actor = NOVEL_BASE + int(slot_perm[0])
+        social_victim = NOVEL_BASE + int(slot_perm[1])
+        syms = [social_actor, social_victim]
+        u_soc = rng.random()
+        if u_soc < 0.75:
+            social_mode = "predation"
+            roles[social_actor] = {"mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.30, 0.55)), "consume": False, "solid": True, "flip": -1}
+            roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
+        elif u_soc < 0.875:
+            social_mode = "eat_star"
+            roles[social_actor] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
+            roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
+        else:
+            social_mode = "walk_benign"
+            roles[social_actor] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
+            roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
+
+        # Stage (G, V) or (H, *) right at t=0 inside `@`'s view; event fires cleanly at step 1 (zero teleport!)
+        social_hit_step = 1
+        target_tok = ID_STAR if social_mode == "eat_star" else social_victim
+        social_pending = _setup_bystander_initial(
+            rng, grid, ar, ac, social_actor, target_tok, need_extra_step=(social_mode == "walk_benign")
+        )
+        prot_init = {(ar, ac)}
+        if social_pending is not None:
+            prot_init |= {social_pending[0], social_pending[1]}
+            if social_pending[2] is not None:
+                prot_init.add(social_pending[2])
+        # Populate surviving peers V, extra G, and `*` near both V and G across the map at t=0
+        v_pts = _place_random(rng, grid, social_victim, int(rng.integers(4, 7)), prot_init)
+        for vr, vc in v_pts[:3]:
+            _place_random(rng, grid, ID_STAR, 1, prot_init, near=(vr, vc), min_cheb=1, max_cheb=1)
+        g_pts = _place_random(rng, grid, social_actor, int(rng.integers(3, 6)), prot_init, near=(ar, ac), min_cheb=2)
+        for gr, gc in g_pts[:3]:
+            _place_random(rng, grid, ID_STAR, 1, prot_init, near=(gr, gc), min_cheb=1, max_cheb=1)
+        _place_random(rng, grid, ID_STAR, int(rng.integers(2, 5)), prot_init)
+        _place_random(rng, grid, ID_HAT, int(rng.integers(2, 4)), prot_init)
+        if rng.random() < 0.25:
+            _place_random(rng, grid, ID_PRED, 1, prot_init, near=(ar, ac), min_cheb=4)
+
+    for sym in syms:
+        belief[sym] = BELIEF_PRIOR
+        touched[sym] = False
+    if arch == "bystander_social":
+        belief[social_actor] = NEUTRAL_DF
+        belief[social_victim] = NEUTRAL_DF
+
+    def get_causal_belief() -> dict[int, tuple[float, float]]:
+        out = dict(belief)
+        if arch == "similarity_pair":
+            sym_x, sym_xp = NOVEL_BASE + 0, NOVEL_BASE + 1
+            if touched[sym_x] and not touched[sym_xp]:
+                a = float(pair_meta[1])
+                bx = belief[sym_x]
+                out[sym_xp] = (
+                    a * bx[0] + (1.0 - a) * BELIEF_PRIOR[0],
+                    a * bx[1] + (1.0 - a) * BELIEF_PRIOR[1],
+                )
+        return out
+
+    def record_self_contact(sym: int, fb_g: float, fb_p: float) -> None:
+        wd_obs = fb_g / 0.30
+        wf_obs = fb_p / 0.25
+        if not touched[sym]:
+            belief[sym] = (wd_obs, wf_obs)
+            touched[sym] = True
+        else:
+            old_d, old_f = belief[sym]
+            belief[sym] = (
+                (1.0 - BELIEF_EMA_ALPHA) * old_d + BELIEF_EMA_ALPHA * wd_obs,
+                (1.0 - BELIEF_EMA_ALPHA) * old_f + BELIEF_EMA_ALPHA * wf_obs,
+            )
+
+    ep_codes = np.empty((k_steps, SEQ_LEN), dtype=np.int16)
+    ep_rphys = np.zeros((k_steps, 2), dtype=np.float32)
+    ep_states = np.zeros((k_steps, 1), dtype=np.float32)
+    ep_acts = np.empty((k_steps,), dtype=np.uint8)
+    ep_opts = np.empty((k_steps, 4), dtype=np.uint8)
+    ep_flips = np.zeros((k_steps,), dtype=np.uint8)
+
+    curr_view = crop_ego_view(grid, ar, ac)
+    prev_act: int | None = None
+
+    for t in range(k_steps):
+        if t == 0:
+            prev_view = curr_view
+            fb = (0.0, 0.0)
+        else:
+            prev_view = curr_view
+            avoid_exec = {ID_PRED}
+            a_exec: int | None = None
+
+            if arch == "bystander_social" and t == social_hit_step and social_pending is not None:
+                p_a, p_t, p_e = social_pending
+                forbidden = {p_a, p_t} | ({p_e} if p_e is not None else set())
+                for di in rng.permutation(4):
+                    dr, dc = DELTAS[int(di)]
+                    nr, nc = ar + dr, ac + dc
+                    if int(grid[nr, nc]) == ID_DOT and (nr, nc) not in forbidden:
+                        if max(abs(p_t[0] - nr), abs(p_t[1] - nc)) <= HALF:
+                            a_exec = int(di)
+                            break
+                if a_exec is None:
+                    a_exec = _safe_empty_move(rng, grid, ar, ac, avoid_exec | {social_actor, social_victim})
+
+            elif arch == "bystander_social":
+                # Keep `@` away from self-contacting `social_actor` so learning stays purely observational!
+                avoid_exec = avoid_exec | {social_actor}
+                if t in (4, 8, 12) and rng.random() < 0.6:
+                    # Walk toward region near V / * so G and V both enter view during recall
+                    a_exec = _step_toward(rng, grid, ar, ac, {ID_STAR, social_victim}, avoid_exec)
+
+            elif arch == "similarity_pair":
+                sym_x, sym_xp = NOVEL_BASE + 0, NOVEL_BASE + 1
+                if not touched[sym_x] and t <= 4:
+                    a_exec = _step_toward(rng, grid, ar, ac, {sym_x}, avoid_exec | {sym_xp})
+                elif sim_is_counterexample and t >= sim_ce_step and not touched[sym_xp]:
+                    a_exec = _step_toward(rng, grid, ar, ac, {sym_xp}, avoid_exec)
+                elif sim_is_counterexample and touched[sym_xp] and t == sim_ce_step + 2 and rng.random() < 0.5:
+                    a_exec = _step_toward(rng, grid, ar, ac, {sym_xp}, avoid_exec)
+                elif not sim_is_counterexample and not touched[sym_xp]:
+                    avoid_exec = avoid_exec | {sym_xp}
+
+            elif arch == "novel_dynamics":
+                if long_gap_sym is not None and gap_start <= t <= gap_end:
+                    avoid_exec = avoid_exec | {long_gap_sym}
+                elif long_gap_sym is not None and t > gap_end and not bool((curr_view == long_gap_sym).any()):
+                    a_exec = _step_toward(rng, grid, ar, ac, {long_gap_sym}, avoid_exec)
+                else:
+                    rev_due = [
+                        s for s in syms
+                        if roles[s]["flip"] > 0 and t >= roles[s]["flip"] and touched[s]
+                        and rng.random() < 0.65
+                    ]
+                    unseen = [s for s in syms if not touched[s]]
+                    if rev_due:
+                        a_exec = _step_toward(rng, grid, ar, ac, {rev_due[0]}, avoid_exec)
+                    elif unseen and (t <= 4 or rng.random() < 0.55):
+                        a_exec = _step_toward(rng, grid, ar, ac, {unseen[0]}, avoid_exec)
+                    elif rng.random() < 0.25:
+                        mix_syms = [s for s in syms if roles[s]["mode"] in ("mix", "both")]
+                        target_s = mix_syms[0] if mix_syms else syms[int(rng.integers(len(syms)))]
+                        a_exec = _step_toward(rng, grid, ar, ac, {target_s}, avoid_exec)
+
+            if a_exec is None:
+                prev_sc, prev_leg = score_view(prev_view, get_causal_belief(), prev_act, state_val)
+                prev_opt = optimal_action_mask(prev_sc, prev_leg)
+                cand_dirs = [
+                    di for di in range(4)
+                    if prev_opt[di] and int(grid[ar + DELTAS[di][0], ac + DELTAS[di][1]]) not in avoid_exec
+                ]
+                if cand_dirs and rng.random() < 0.78:
+                    a_exec = cand_dirs[int(rng.integers(len(cand_dirs)))]
+                else:
+                    a_exec = _safe_empty_move(rng, grid, ar, ac, avoid_exec, prefer_empty=(rng.random() < 0.6))
+
+            # --- Execute `@`'s move on the real map ---
+            dr, dc = DELTAS[int(a_exec)]
+            nr, nc = ar + dr, ac + dc
+            cell = int(grid[nr, nc])
+            fb_g, fb_p = 0.0, 0.0
+
+            if cell == ID_WALL or cell == ID_PRED:
+                pass
+            elif cell == ID_DOT:
+                ar, ac = nr, nc
+            elif cell == ID_STAR:
+                ar, ac = nr, nc
+                grid[nr, nc] = ID_DOT
+                fb_g = 0.30
+                # Respawn strictly outside `@`'s 9x9 view (zero mid-view pop-in)
+                _place_random(rng, grid, ID_STAR, 1, {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+            elif cell == ID_HAT:
+                ar, ac = nr, nc
+                fb_p = 0.25
+            elif cell in roles:
+                role = roles[cell]
+                fb_g, fb_p = _sample_role_fb(rng, role, t)
+                if not role["solid"]:
+                    ar, ac = nr, nc
+                    if role["consume"]:
+                        grid[nr, nc] = ID_DOT
+                        _place_random(rng, grid, cell, 1, {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+                record_self_contact(cell, fb_g, fb_p)
+
+            # --- Execute simultaneous world dynamics on step (t-1 -> t) ---
+            if arch == "bystander_social" and t == social_hit_step and social_pending is not None:
+                p_a, p_t, p_e = social_pending
+                if social_mode == "predation":
+                    grid[p_a] = ID_DOT
+                    grid[p_t] = social_actor
+                    belief[social_actor] = WITNESS_DANGER_DF
+                    belief[social_victim] = NEUTRAL_DF
+                elif social_mode == "eat_star":
+                    grid[p_a] = ID_DOT
+                    grid[p_t] = social_actor
+                elif social_mode == "walk_benign" and p_e is not None:
+                    grid[p_a] = ID_DOT
+                    grid[p_t] = social_actor
+                    grid[p_e] = social_victim
+                social_pending = None
+            else:
+                if arch != "innate_conflict":
+                    _step_roaming_entities(rng, grid, ID_PRED, ar, ac, prob=0.20)
+                if arch == "bystander_social":
+                    _step_roaming_entities(
+                        rng, grid, social_actor, ar, ac, prob=0.55, bias_toward_agent=0.75
+                    )
+                    _step_roaming_entities(
+                        rng, grid, social_victim, ar, ac, prob=0.35, bias_toward_agent=0.35
+                    )
+
+            energy = float(np.clip(energy - 1.5 + fb_g * 100.0 - fb_p * 100.0, -25.0, 105.0))
+            state_val = float(np.clip(energy / 100.0 - 0.5, -0.75, 0.55))
+            if arch == "innate_conflict" and rng.random() < 0.25:
+                state_val = 0.0 if rng.random() < 0.2 else float(rng.uniform(-0.75, 0.55))
+                energy = (state_val + 0.5) * 100.0
+
+            fb = (float(fb_g), float(fb_p))
+            prev_act = int(a_exec)
+            curr_view = crop_ego_view(grid, ar, ac)
+
+        ep_codes[t] = encode_transition(prev_view, prev_act, curr_view)
+        ep_rphys[t] = fb
+        ep_states[t, 0] = state_val
+
+        cur_belief = get_causal_belief()
+        sc_s, leg_s = score_view(curr_view, cur_belief, prev_act, state_val)
+        opt_s = optimal_action_mask(sc_s, leg_s)
+        act_idx = int(np.where(opt_s, rng.random(4), -1.0).argmax())
+        ep_acts[t] = act_idx
+        ep_opts[t] = opt_s.astype(np.uint8)
+
+        is_flip = False
+        if abs(state_val) > 1e-4:
+            sc_0, leg_0 = score_view(curr_view, cur_belief, prev_act, 0.0)
+            opt_0 = optimal_action_mask(sc_0, leg_0)
+            is_flip = not bool((opt_0 & opt_s).any())
+        ep_flips[t] = 1 if is_flip else 0
+
+    return ep_codes, ep_rphys, ep_states, ep_acts, ep_opts, ep_flips, pair_meta
+
+
+def _gen_worker(args):
+    seed_base, count, k_steps = args
+    rng = np.random.default_rng(seed_base)
+    codes = np.empty((count, k_steps, SEQ_LEN), dtype=np.int16)
+    rphys = np.empty((count, k_steps, 2), dtype=np.float32)
+    states = np.empty((count, k_steps, 1), dtype=np.float32)
+    acts = np.empty((count, k_steps), dtype=np.uint8)
+    opts = np.empty((count, k_steps, 4), dtype=np.uint8)
+    flips = np.empty((count, k_steps), dtype=np.uint8)
+    pmeta = np.empty((count, 2), dtype=np.float32)
+    for i in range(count):
+        c, rp, st, ac, op, fl, pm = sample_coherent_episode(rng, k_steps=k_steps)
+        codes[i] = c
+        rphys[i] = rp
+        states[i] = st
+        acts[i] = ac
+        opts[i] = op
+        flips[i] = fl
+        pmeta[i] = pm
+    return codes, rphys, states, acts, opts, flips, pmeta
+
+
+def generate_dataset(total: int, seed_start: int, workers: int = 8, k_steps: int = 16):
+    """Generate `total` coherent `k_steps` episodes in parallel."""
+    if workers <= 1 or total < 64:
+        return list(_gen_worker((seed_start, total, k_steps)))
+    chunk = (total + workers - 1) // workers
+    tasks, rem = [], total
+    for wi in range(workers):
+        n = min(chunk, rem)
+        if n <= 0:
+            break
+        tasks.append((seed_start + wi * 100_000, n, k_steps))
+        rem -= n
+    with ProcessPoolExecutor(max_workers=len(tasks)) as ex:
+        parts = list(ex.map(_gen_worker, tasks))
+    return [np.concatenate([p[k] for p in parts], axis=0) for k in range(len(parts[0]))]

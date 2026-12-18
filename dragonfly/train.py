@@ -1,0 +1,276 @@
+"""Single-stage end-to-end joint BPTT developmental trainer (`dragonfly/train.py`).
+
+Pure downstream action cross-entropy + training-only metabolic write cost (`metabolic_write_weight`):
+  - Zero `aux_head`, zero `inj_delta`, zero artificial noise/jitter.
+  - Optimizers: `agent.make_optimizers()` (Muon on 2-D Transformer block matrices, AdamW on the rest).
+  - Exact `0.0` weight drift on held-out OOD token IDs `32..95`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from dragonfly.core import DragonflyAgent, DragonflyConfig, metabolic_write_weight
+from dragonfly.data import generate_dataset
+from dragonfly.env import (
+    MAX_NOVEL,
+    NOVEL_BASE,
+    OOD_END,
+    OOD_START,
+    sample_batch_novel_vecs,
+)
+from dragonfly.eval import inspect_write_head
+
+
+def train_starter(args: argparse.Namespace) -> dict:
+    t0 = time.time()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+
+    eff_bs = args.batch_size * args.grad_accum
+    print(
+        f"[dragonfly train] Joint BPTT (k={args.concept_dim}, K={args.k_steps}, steps={args.steps}, "
+        f"bs={args.batch_size}x{args.grad_accum}={eff_bs}, n_ep={args.n_episodes}, seed={args.seed}, dev={device})...",
+        flush=True,
+    )
+
+    tr_codes, tr_rphys, tr_states, tr_acts, _, _, tr_pmeta = generate_dataset(
+        args.n_episodes, 100_000 + args.seed * 7_000_000, workers=args.workers, k_steps=args.k_steps
+    )
+    dv_codes, dv_rphys, dv_states, _, dv_opts, dv_flips, dv_pmeta = generate_dataset(
+        args.dev_episodes, 90_000_000, workers=args.workers, k_steps=args.k_steps
+    )
+    print(
+        f"  Generated {len(tr_codes)} train + {len(dv_codes)} dev coherent K={args.k_steps} episodes in {time.time() - t0:.1f}s",
+        flush=True,
+    )
+
+    cfg = DragonflyConfig(
+        vocab_size=128,
+        n_layer=args.n_layer,
+        n_head=6,
+        n_kv_head=3,
+        d_model=384,
+        d_ff=1024,
+        max_seq_len=256,
+        split_layer=1,
+        concept_dim=args.concept_dim,
+        key_mode=args.key_mode,
+        state_dim=1,
+        state_channels=2,
+        state_rank=8,
+        state_hidden=16,
+        fb_dim=2,
+        action_dim=4,
+        tied_action_ids=None,
+    )
+    agent = DragonflyAgent(cfg).to(device)
+    init_emb = agent.base.tok_emb.weight.detach().clone()
+    opt_muon, opt_adam = agent.make_optimizers(
+        muon_lr=args.muon_lr, adam_lr=args.adam_lr, momentum=0.95, weight_decay=0.0
+    )
+
+    rng = np.random.default_rng(args.seed + 17)
+    N_ep = len(tr_codes)
+    dev_all_opt = dev_recall_opt = dev_flip_opt = 0.0
+    history: list[dict] = []
+
+    agent.train()
+    for st in range(args.steps):
+        opt_muon.zero_grad(set_to_none=True)
+        opt_adam.zero_grad(set_to_none=True)
+
+        w_cost = metabolic_write_weight(
+            st, target_cost=args.write_cost, delay=args.write_cost_delay, ramp=args.write_cost_ramp
+        )
+        ce_log = 0.0
+        g_log = 0.0
+
+        for _ac in range(args.grad_accum):
+            bi = rng.integers(0, N_ep, size=args.batch_size)
+            b_codes = torch.from_numpy(tr_codes[bi].astype(np.int64)).to(device)
+            b_rphys = torch.from_numpy(tr_rphys[bi]).to(device)
+            b_states = torch.from_numpy(tr_states[bi]).to(device)
+            b_acts = torch.from_numpy(tr_acts[bi].astype(np.int64)).to(device)
+            b_pmeta = torch.from_numpy(tr_pmeta[bi]).to(device)
+            b_vecs = sample_batch_novel_vecs(
+                args.batch_size, MAX_NOVEL, cfg.d_model, device, pair_meta=b_pmeta
+            )
+
+            W = agent.init_W(args.batch_size, device)
+            loss_ce = torch.tensor(0.0, device=device)
+            g_sum = torch.tensor(0.0, device=device)
+            need_diag = args.write_cost > 0.0
+            with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+                for t in range(args.k_steps):
+                    x0 = agent.embed_tokens(
+                        b_codes[:, t, :],
+                        r_phys=b_rphys[:, t, :],
+                        fb_pos=-2,
+                        novel_vecs=b_vecs,
+                        novel_base=NOVEL_BASE,
+                    )
+                    if need_diag:
+                        lg, W, diag = agent.forward_embeds(x0, b_states[:, t, :], W, write=True, return_diag=True)
+                        g_sum = g_sum + diag["g_raw_sum"]
+                    else:
+                        lg, W = agent.forward_embeds(x0, b_states[:, t, :], W, write=True)
+                    loss_ce = loss_ce + F.cross_entropy(lg, b_acts[:, t])
+
+            micro_loss = (loss_ce + w_cost * g_sum) / float(args.k_steps * args.grad_accum)
+            micro_loss.backward()
+            ce_log += float(loss_ce.item()) / float(args.k_steps * args.grad_accum)
+            g_log += float(g_sum.item()) / float(args.k_steps * args.grad_accum)
+
+        torch.nn.utils.clip_grad_norm_(agent.parameters(), 1.0)
+
+        if st < args.warmup_steps:
+            frac = float(st + 1) / float(max(1, args.warmup_steps))
+        else:
+            prog = float(st - args.warmup_steps) / float(max(1, args.steps - args.warmup_steps - 1))
+            frac = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
+        for g in opt_muon.param_groups:
+            g["lr"] = args.muon_lr * frac
+        for g in opt_adam.param_groups:
+            g["lr"] = args.adam_lr * frac
+        opt_muon.step()
+        opt_adam.step()
+
+        if (st + 1) % args.log_every == 0 or st + 1 == args.steps:
+            agent.eval()
+            ok_all = tot_all = ok_rec = ok_fl = tot_fl = 0
+            g_dev = torch.Generator(device=device).manual_seed(99)
+            with torch.no_grad():
+                for i0 in range(0, len(dv_codes), 64):
+                    sub_c = torch.from_numpy(dv_codes[i0 : i0 + 64].astype(np.int64)).to(device)
+                    sub_r = torch.from_numpy(dv_rphys[i0 : i0 + 64]).to(device)
+                    sub_s = torch.from_numpy(dv_states[i0 : i0 + 64]).to(device)
+                    sub_pm = torch.from_numpy(dv_pmeta[i0 : i0 + 64]).to(device)
+                    vv = sample_batch_novel_vecs(
+                        sub_c.size(0), MAX_NOVEL, cfg.d_model, device, pair_meta=sub_pm, rng_torch=g_dev
+                    )
+                    Wd = agent.init_W(sub_c.size(0), device)
+                    with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+                        for t in range(args.k_steps):
+                            x0 = agent.embed_tokens(
+                                sub_c[:, t, :],
+                                r_phys=sub_r[:, t, :],
+                                fb_pos=-2,
+                                novel_vecs=vv,
+                                novel_base=NOVEL_BASE,
+                            )
+                            lg_d, Wd = agent.forward_embeds(x0, sub_s[:, t, :], Wd, write=True)
+                            pred = lg_d.argmax(-1).cpu().numpy()
+                            hits = dv_opts[i0 : i0 + 64, t][np.arange(len(pred)), pred].astype(bool)
+                            fl = dv_flips[i0 : i0 + 64, t].astype(bool)
+                            ok_all += int(hits.sum())
+                            tot_all += len(pred)
+                            ok_fl += int((hits & fl).sum())
+                            tot_fl += int(fl.sum())
+                            if t == args.k_steps - 1:
+                                ok_rec += int(hits.sum())
+            dev_all_opt = ok_all / float(max(1, tot_all))
+            dev_recall_opt = ok_rec / float(max(1, len(dv_codes)))
+            dev_flip_opt = ok_fl / float(max(1, tot_fl))
+            wb_s = inspect_write_head(agent, device)
+            rec = {
+                "step": st + 1,
+                "ce": round(ce_log, 4),
+                "g_raw_sum": round(g_log, 3),
+                "w_cost": round(w_cost, 5),
+                "dev_all": round(dev_all_opt, 4),
+                "dev_recall": round(dev_recall_opt, 4),
+                "dev_flip": round(dev_flip_opt, 4),
+                "eff_empty": wb_s["empty_."]["eff_norm"],
+                "g_food": wb_s["ood_food"]["g_target"],
+                "g_pain": wb_s["ood_pain"]["g_target"],
+                "g_bys_G": wb_s["bystander_pred"]["g_target"],
+                "g_bys_V": wb_s["bystander_pred"]["g_secondary"],
+                "eff_bys_G": wb_s["bystander_pred"]["eff_norm"],
+                "eff_bys_V": wb_s["bystander_pred"]["eff_secondary"],
+            }
+            history.append(rec)
+            print(
+                f"  [step {st + 1:4d}/{args.steps}] ce={ce_log:.4f} g_sum={g_log:.3f} "
+                f"all={dev_all_opt:.4f} rec={dev_recall_opt:.4f} flip={dev_flip_opt:.4f} "
+                f"eff(.)={rec['eff_empty']} g(f/p/G/V)={rec['g_food']}/{rec['g_pain']}/{rec['g_bys_G']}/{rec['g_bys_V']} "
+                f"eff(G/V)={rec['eff_bys_G']}/{rec['eff_bys_V']}",
+                flush=True,
+            )
+            agent.train()
+
+    agent.eval()
+    with torch.no_grad():
+        drift = (agent.base.tok_emb.weight - init_emb).norm(dim=-1)
+        max_ood_drift = float(drift[OOD_START:OOD_END].max().item())
+        s0_diff = float(agent.state_matrix.coeffs(torch.zeros((1, cfg.state_dim), device=device)).abs().max().item())
+    wb = inspect_write_head(agent, device)
+    info = {
+        "concept_dim": cfg.concept_dim,
+        "key_mode": cfg.key_mode,
+        "k_steps": args.k_steps,
+        "steps": args.steps,
+        "batch_size": eff_bs,
+        "write_cost": args.write_cost,
+        "seed": args.seed,
+        "base_params": agent.base.num_params(),
+        "write_head_params": sum(p.numel() for p in agent.write_head.parameters()),
+        "state_matrix_params": sum(p.numel() for p in agent.state_matrix.parameters()),
+        "dev_all_opt": round(dev_all_opt, 4),
+        "dev_recall_opt": round(dev_recall_opt, 4),
+        "dev_flip_opt": round(dev_flip_opt, 4),
+        "max_ood_drift": round(max_ood_drift, 8),
+        "neutral_state_max_coeff": s0_diff,
+        "v_concept_norms": [round(float(agent.v_concept[i].norm().item()), 3) for i in range(cfg.concept_dim)],
+        "write_head_diag": wb,
+        "history": history,
+        "elapsed_s": round(time.time() - t0, 1),
+    }
+    agent.save_checkpoint(args.save, meta=info)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(info, indent=2))
+    print(
+        f"[dragonfly train] saved {args.save} (all={dev_all_opt:.4f}, rec={dev_recall_opt:.4f}, "
+        f"flip={dev_flip_opt:.4f}, drift={info['max_ood_drift']}, {info['elapsed_s']}s)",
+        flush=True,
+    )
+    return info
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Train starter-v1 DragonflyAgent via single-stage joint BPTT.")
+    p.add_argument("--concept_dim", type=int, default=8)
+    p.add_argument("--key_mode", choices=("x0", "l1_proj"), default="x0")
+    p.add_argument("--n_layer", type=int, default=4)
+    p.add_argument("--write_cost", type=float, default=0.01)
+    p.add_argument("--write_cost_delay", type=int, default=500)
+    p.add_argument("--write_cost_ramp", type=int, default=500)
+    p.add_argument("--k_steps", type=int, default=16)
+    p.add_argument("--n_episodes", type=int, default=60_000)
+    p.add_argument("--dev_episodes", type=int, default=1024)
+    p.add_argument("--steps", type=int, default=6000)
+    p.add_argument("--warmup_steps", type=int, default=200)
+    p.add_argument("--log_every", type=int, default=1000)
+    p.add_argument("--batch_size", type=int, default=64)
+    p.add_argument("--grad_accum", type=int, default=1)
+    p.add_argument("--muon_lr", type=float, default=2e-3)
+    p.add_argument("--adam_lr", type=float, default=1.5e-3)
+    p.add_argument("--workers", type=int, default=12)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--save", required=True)
+    p.add_argument("--out", required=True)
+    a = p.parse_args()
+    train_starter(a)
+
+
+if __name__ == "__main__":
+    main()
