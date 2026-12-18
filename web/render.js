@@ -1,7 +1,7 @@
 // Pixel renderer: tank background, decor, creatures tweened between ticks, effects, and the
 // "fish-eye" overlay that shows the 9x9 window the model actually sees.
 
-import { CELL, PALETTE, rockCanvas, spriteCanvas } from "./sprites.js";
+import { CELL, NATIVE_FACE, PALETTE, rockCanvas, spriteCanvas } from "./sprites.js";
 import { HALF, NOVEL_KEY, VIEW, keySpecies } from "./engine/world.js";
 import { SPECIES, TOK } from "./engine/species.js";
 
@@ -80,7 +80,9 @@ export class Renderer {
       }
       let name = e.sp;
       if (e.sp === "octopus" && !octoFriendly) name = "octopusAngry";
-      const flip = e.sp !== "pellet" && e.sp !== "urchin" && (e.c < (e.pc ?? e.c) || (e.id % 2 === 1 && e.c === e.pc));
+      if (e.face === undefined) e.face = e.id % 2 ? 1 : -1;
+      if (e.c !== e.pc) e.face = e.c > e.pc ? 1 : -1;
+      const flip = NATIVE_FACE[e.sp] !== undefined && e.face !== NATIVE_FACE[e.sp];
       const bob = SPECIES[e.sp].roam ? Math.round(Math.sin(now * 0.004 + e.id) * 1) : 0;
       g.drawImage(spriteCanvas(name, 0, flip), x, y + bob);
     }
@@ -108,7 +110,7 @@ export class Renderer {
       g.arc(fx + 8, fy + 8, 11, 0, Math.PI * 2);
       g.fill();
       g.globalAlpha = 1;
-      g.drawImage(spriteCanvas("fish", Math.floor(now / 220), this.facing < 0), Math.round(fx), Math.round(fy));
+      g.drawImage(spriteCanvas("fish", Math.floor(now / 220), this.facing !== NATIVE_FACE.fish), Math.round(fx), Math.round(fy));
     }
 
     // bubbles from the fish

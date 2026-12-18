@@ -164,6 +164,9 @@ export const SPRITES = {
   octopusAngry: [swap(OCTOPUS, { t: "r", T: "R" })],
 };
 
+// Which way each sprite is drawn (-1 = facing left, 1 = right); the renderer flips to match motion.
+export const NATIVE_FACE = { fish: -1, krill: 1, goldkrill: 1, baitkrill: 1, puffer: -1, piranha: -1, lantern: -1, shark: -1 };
+
 const cache = new Map();
 
 // Render a sprite frame to a cached canvas; `flip` mirrors it horizontally.

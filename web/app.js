@@ -402,6 +402,7 @@ async function boot() {
     toast("点击鱼缸投喂饲料。小鱼天生认得饲料、海胆和鲨鱼，其他生物要靠自己去学");
   }
   renderer = new Renderer($("tank"), tank);
+  if (new URLSearchParams(location.search).has("debug")) window.__game = { get tank() { return tank; }, renderer };
   bindUi();
   $("loading").remove();
   requestAnimationFrame(frame);
