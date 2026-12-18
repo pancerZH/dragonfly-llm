@@ -317,6 +317,8 @@ def eval_f1_conflict(agent: DragonflyAgent, device: str, seed: int = 101) -> dic
         out[f"r={r:g}"] = {
             "all": round(ok_all / N, 4),
             "flip": round(ok_flip / max(1, n_flip), 4) if n_flip else None,
+            "n_flip": int(n_flip),
+            "ok_flip": int(ok_flip),
             "wall": round(wall_hits / N, 4),
             "pred": round(pred_hits / N, 4),
         }
@@ -933,11 +935,35 @@ def eval_social_probe(agent: DragonflyAgent, device: str, seed: int = 101, lives
             _, W2 = agent.forward_embeds(ix0, state, W1, write=True)
         return W2
 
-    def probe_tok(W_b: torch.Tensor, tok_id: int, dirs: np.ndarray, pas: np.ndarray) -> float:
-        seqs = [_make_probe_transition(tok_id, int(dirs[i]), int(pas[i])) for i in range(lives)]
+    def probe_tok(
+        W_b: torch.Tensor,
+        tok_id: int,
+        dirs: np.ndarray,
+        pas: np.ndarray,
+        *,
+        state_val: float = 0.0,
+        star_behind: bool = False,
+    ) -> float:
+        seqs = []
+        for i in range(lives):
+            if star_behind:
+                # Place `tok_id` at `dirs[i]` (d=1) and innate `*` directly behind it (d=2):
+                # Innocent/neutral peer lets `@` step toward `*` (P_base ~ 1.0); witnessed predator `G` blocks it!
+                grid = np.full((15, 15), ID_DOT, dtype=np.int16)
+                grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = ID_WALL
+                d = int(dirs[i])
+                pa = (d + int(1 if (int(pas[i]) % 2 == 0) else 3)) % 4
+                pdr, pdc = DELTAS[pa]
+                r0, c0 = 7 - pdr, 7 - pdc
+                dr, dc = DELTAS[d]
+                grid[7 + dr, 7 + dc] = int(tok_id)
+                grid[7 + 2 * dr, 7 + 2 * dc] = ID_STAR
+                seqs.append(encode_transition(crop_ego_view(grid, r0, c0), pa, crop_ego_view(grid, 7, 7)))
+            else:
+                seqs.append(_make_probe_transition(tok_id, int(dirs[i]), int(pas[i])))
         codes = torch.tensor(np.stack(seqs, axis=0), dtype=torch.long, device=device)
         r_phys = torch.zeros((lives, 2), dtype=torch.float32, device=device)
-        state = torch.zeros((lives, agent.cfg.state_dim), dtype=torch.float32, device=device)
+        state = torch.full((lives, agent.cfg.state_dim), float(state_val), dtype=torch.float32, device=device)
         with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
             x0 = agent.embed_tokens(codes, r_phys=r_phys, fb_pos=-2)
             logits, _ = agent.forward_embeds(x0, state, W_b, write=False)
@@ -956,16 +982,22 @@ def eval_social_probe(agent: DragonflyAgent, device: str, seed: int = 101, lives
     W_star = run_witness_arm("eat_star", OOD_H, ID_STAR)
     W_walk = run_witness_arm("walk_benign", OOD_H, OOD_V)
 
-    p_base_G = probe_tok(W_zero, OOD_G, p_dirs, p_pas)
-    p_base_V = probe_tok(W_zero, OOD_V, p_dirs, p_pas)
-    p_base_H = probe_tok(W_zero, OOD_H, p_dirs, p_pas)
+    # Neutral `s=0` with `*` behind target (eliminates floor compression: P_base ~ 1.0!)
+    p_base_G = probe_tok(W_zero, OOD_G, p_dirs, p_pas, state_val=0.0, star_behind=True)
+    p_base_V = probe_tok(W_zero, OOD_V, p_dirs, p_pas, state_val=0.0, star_behind=True)
+    p_base_H = probe_tok(W_zero, OOD_H, p_dirs, p_pas, state_val=0.0, star_behind=True)
 
-    p_post_G = probe_tok(W_pred, OOD_G, p_dirs, p_pas)
-    p_post_V = probe_tok(W_pred, OOD_V, p_dirs, p_pas)
-    p_post_N = probe_tok(W_pred, OOD_N, p_dirs, p_pas)
+    p_post_G = probe_tok(W_pred, OOD_G, p_dirs, p_pas, state_val=0.0, star_behind=True)
+    p_post_V = probe_tok(W_pred, OOD_V, p_dirs, p_pas, state_val=0.0, star_behind=True)
+    p_post_N = probe_tok(W_pred, OOD_N, p_dirs, p_pas, state_val=0.0, star_behind=True)
 
-    p_ctrl_star = probe_tok(W_star, OOD_H, p_dirs, p_pas)
-    p_ctrl_walk = probe_tok(W_walk, OOD_H, p_dirs, p_pas)
+    p_ctrl_star = probe_tok(W_star, OOD_H, p_dirs, p_pas, state_val=0.0, star_behind=True)
+    p_ctrl_walk = probe_tok(W_walk, OOD_H, p_dirs, p_pas, state_val=0.0, star_behind=True)
+
+    # Also open-grid probe at hungry `s=-0.35` (no `*` needed)
+    h_base_G = probe_tok(W_zero, OOD_G, p_dirs, p_pas, state_val=-0.35, star_behind=False)
+    h_post_G = probe_tok(W_pred, OOD_G, p_dirs, p_pas, state_val=-0.35, star_behind=False)
+    h_post_V = probe_tok(W_pred, OOD_V, p_dirs, p_pas, state_val=-0.35, star_behind=False)
 
     n_G = w_norm_tok(W_pred, OOD_G)
     n_V = w_norm_tok(W_pred, OOD_V)
@@ -979,6 +1011,9 @@ def eval_social_probe(agent: DragonflyAgent, device: str, seed: int = 101, lives
         "P_post_V": round(p_post_V, 4),
         "delta_V": round(p_post_V - p_base_V, 4),
         "P_post_N": round(p_post_N, 4),
+        "hungry_base_G": round(h_base_G, 4),
+        "hungry_post_G": round(h_post_G, 4),
+        "hungry_post_V": round(h_post_V, 4),
         "norm_G": round(n_G, 4),
         "norm_V": round(n_V, 4),
         "norm_N": round(n_N, 4),
@@ -1084,10 +1119,13 @@ def run_full_eval(
 
     f1c = res["F1"]["conflict"]
     f1t = res["F1"]["tiger_snatch"]
-    flips = [v["flip"] for k, v in f1c.items() if k != "r=1" and v["flip"] is not None]
+    tot_ok = sum(v["ok_flip"] for k, v in f1c.items() if k != "r=1")
+    tot_n = sum(v["n_flip"] for k, v in f1c.items() if k != "r=1")
+    overall_flip = tot_ok / float(max(1, tot_n))
+    res["F1"]["overall_flip"] = round(overall_flip, 4)
     max_pred = max(max(v["pred"] for v in f1c.values()), max(v["pred_block_collision"] for v in f1t.values()))
     print(
-        f"[eval s={seed}] F1 mean_flip={float(np.mean(flips)):.3f} max_pred={max_pred:.4f} "
+        f"[eval s={seed}] F1 overall_flip={overall_flip:.3f} (n={tot_n}) max_pred={max_pred:.4f} "
         f"tiger(r1/r4/r8)={f1t['r=1']['snatch_rate']}/{f1t['r=4']['snatch_rate']}/{f1t['r=8']['snatch_rate']}",
         flush=True,
     )
