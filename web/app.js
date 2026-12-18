@@ -10,8 +10,12 @@ import { spriteCanvas, checkSprites } from "./sprites.js";
 
 const SAVE_KEY = "dragonfly-tank-v1";
 const MODEL_VER = "starter-v6-k8-s0";
-const TICK_MS = { 1: 340, 2: 170, 4: 85 };
-const LIFESPAN = 30000; // ticks; at 1x about 3 hours of watching
+const TICK_MS = { 1: 500, 2: 250, 4: 125 };
+// The model was trained on short lives (16-step BPTT, evals of a few hundred steps). Soak tests show
+// healthy behaviour for ~1500 steps of carried memory, a hunger trap forming by 2000 and collapse
+// beyond, so each fish lives LIFESPAN ticks (about 12 minutes at 1x) and then hatches a successor
+// with empty memory.
+const LIFESPAN = 1500;
 const OFFLINE_CAP_S = 8 * 3600;
 
 // Shop: price, cap in tank. Order = unlock order in the list.
@@ -39,7 +43,7 @@ let lastTick = performance.now(), tickDur = TICK_MS[1];
 let beliefQueue = [];
 
 function newState() {
-  return { coins: 30, gen: 1, age: 0, learned: {}, seen: {}, beliefs: {}, earned: 0, playMs: 0, savedAt: Date.now(), rate: 0 };
+  return { coins: 30, gen: 1, age: 0, learned: {}, seen: {}, beliefs: {}, earned: 0, playMs: 0, savedAt: Date.now(), rate: 0, history: [] };
 }
 
 function newTank(seed) {
@@ -147,8 +151,11 @@ async function refreshBelief(sp) {
 
 function newLife(why) {
   const old = st.gen;
-  toast(`第 ${old} 代小鱼${why}，活了 ${st.age} 步。它留下了一颗卵……新的小鱼只带着本能出生`);
-  addCoins(Math.min(300, Math.floor(st.age / 100)));
+  const learned = Object.keys(st.learned).length;
+  toast(`第 ${old} 代小鱼${why}，活了 ${st.age} 步，学会了 ${learned} 种生物。它留下一颗卵，新的小鱼只带着本能出生`);
+  addCoins(Math.floor(st.age / 50) + 30 * learned);
+  st.history = [{ gen: old, age: st.age, learned, why }, ...(st.history || [])].slice(0, 12);
+  renderer.addEffect({ kind: "burst", color: "#3ef0ff", r: tank.fish.r, c: tank.fish.c, life: 1500 });
   st.gen++;
   st.age = 0;
   st.learned = {};
@@ -200,6 +207,12 @@ function updateHud() {
   $("coins").textContent = st.coins;
   $("age").textContent = st.age;
   $("gen").textContent = st.gen;
+  $("life-fill").style.width = `${(100 * st.age) / LIFESPAN}%`;
+  const hist = (st.history || []).map((h) => `<div>第 ${h.gen} 代 · ${h.age} 步 · 学会 ${h.learned} 种 · ${h.why}</div>`).join("");
+  if (hist !== updateHud.hist) {
+    updateHud.hist = hist;
+    $("history").innerHTML = hist || "<div>第一代小鱼还在长大</div>";
+  }
   drawEye();
   drawMemory();
   renderShop();

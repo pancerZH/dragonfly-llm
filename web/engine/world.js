@@ -214,6 +214,10 @@ export class Tank {
               cause = e.sp;
             }
             break;
+          case "shy":
+            this.relocate(e);
+            moveFish();
+            break;
           case "lethal":
             this.fish.alive = false;
             this.fish.cause = e.sp;

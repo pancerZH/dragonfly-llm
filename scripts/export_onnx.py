@@ -38,6 +38,33 @@ def _attn_forward_explicit_gqa(self, x, cos, sin, mask="bidir"):
     return self.wo(y.transpose(1, 2).reshape(B, T, -1))
 
 
+def _strip_metadata(path: Path) -> None:
+    """Drop exporter stack traces and doc strings (they embed local absolute source paths)."""
+    import onnx
+
+    m = onnx.load(str(path))
+    m.doc_string = ""
+    del m.metadata_props[:]
+
+    def clean(graph) -> None:
+        graph.doc_string = ""
+        for coll in (graph.node, graph.input, graph.output, graph.value_info, graph.initializer):
+            for item in coll:
+                item.doc_string = ""
+                if hasattr(item, "metadata_props"):
+                    del item.metadata_props[:]
+        for node in graph.node:
+            for attr in node.attribute:
+                if attr.g is not None and attr.HasField("g"):
+                    clean(attr.g)
+
+    clean(m.graph)
+    onnx.save(m, str(path))
+    blob = path.read_bytes()
+    if b"/home/" in blob or b"\\Users\\" in blob:
+        raise SystemExit("local path still present in ONNX file")
+
+
 class LifeStep(nn.Module):
     def __init__(self, agent: DragonflyAgent):
         super().__init__()
@@ -93,6 +120,7 @@ def main() -> None:
         external_data=False,
     )
     Attention.forward = orig_forward  # parity reference uses the original SDPA path
+    _strip_metadata(onnx_path)
 
     emb = agent.base.tok_emb.weight.float().numpy()
     fbw = agent.fb_proj.weight.float().numpy()  # (d, fb_dim)

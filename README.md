@@ -50,10 +50,43 @@ dragonfly/
   data.py       # coherent K=16 same-map developmental trajectory generator
   train.py      # single-stage joint BPTT trainer (Muon + AdamW + metabolic write cost)
   eval.py       # OOD 6-benchmark suite (F1, T1, T2, T3, T_cap, T_social) + write probe
+scripts/
+  export_onnx.py         # ONNX life step + JS embedding table for web/
+  check_web_parity.py    # recompute a JS tank rollout in PyTorch
+web/                     # Cyber Tank browser game (see above)
 tests/
   test_core.py      # invariant, gradient, optimizer, and checkpoint tests
   test_pipeline.py  # encoding, generator, trainer, and eval pipeline tests
 ```
+
+## Cyber Tank (browser idle game)
+
+`web/` is a pixel-art idle game driven by the starter-v1 model running in the browser
+(onnxruntime-web, WebGPU with WASM fallback). Rules live once, in JavaScript (`web/engine/`):
+
+- **Sensor layer**: the tank is a logic grid; creatures of any size occupy a footprint and every
+  footprint cell shows the same key in the fish's 9x9 view. Decor is never sensed, rocks and
+  the glass read as `#`, and nothing moves more than one cell per tick, so each 2-frame
+  transition stays physically coherent.
+- **Innate vs learned**: pellets `*`, urchins `^` and the shark `P` use the fixed vocabulary;
+  every other species is a fixed random novel vector the fish learns about during its life
+  through `W_fast`. Look-alike species use vectors with cosine 0.5 to their base.
+- **Lifespan**: training used 16-step lives; soak tests (`web/tools/soak.mjs`) show healthy
+  behaviour over ~1500 steps of carried memory, a hunger trap forming by 2000 and collapse
+  beyond (clearing `W` restores it at once, so the tank itself does not drift). Each fish lives
+  1500 ticks and its successor starts with `W = 0`.
+
+```bash
+uv run --group export python scripts/export_onnx.py   # writes web/model/ and checks ORT vs PyTorch
+cd web && npm install && npm run vendor
+node tools/parity.mjs /tmp/parity.json && (cd .. && uv run python scripts/check_web_parity.py /tmp/parity.json)
+node tools/scenarios.mjs                               # 1x1 vs 3x2 predator behaviour
+node tools/soak.mjs --tanks 16 --steps 4000            # long-life soak test
+python3 -m http.server -d . 8000                       # then open http://localhost:8000/
+```
+
+The Pages workflow (`.github/workflows/pages.yml`) vendors onnxruntime-web, downloads the model
+files pinned in `web/pages-model.json` from GitHub Releases, checks their SHA-256 and deploys.
 
 ## Quick Start
 

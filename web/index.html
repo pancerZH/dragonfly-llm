@@ -49,6 +49,9 @@
   @keyframes fade { 0%{opacity:0;transform:translateY(6px)} 6%{opacity:1;transform:none} 85%{opacity:1} 100%{opacity:0} }
   #loading { position:fixed; inset:0; background:var(--bg); display:flex; flex-direction:column; gap:14px; align-items:center; justify-content:center; z-index:10; }
   #loading .bar { width:260px; height:12px; }
+  .bar.life { width:70px; height:6px; border-color:var(--m); box-shadow:none; }
+  #life-fill { height:100%; width:0; background:var(--m); }
+  .hist { font-size:12px; color:#9fb3c8; max-height:120px; overflow:auto; }
   #load-fill { height:100%; width:0; background:var(--c); box-shadow:0 0 10px var(--c); }
   footer { padding:6px 18px 24px; color:#5b748a; font-size:12px; }
   footer a { color:var(--c); }
@@ -60,7 +63,7 @@
   <h1>赛博鱼缸<small>DRAGONFLY TANK</small></h1>
   <div class="stat">能量 <div class="bar"><div id="energy-fill"></div></div> <span id="energy-num">0</span></div>
   <div class="stat">泡泡币 <b id="coins">0</b></div>
-  <div class="stat">第 <b id="gen">1</b> 代 · 年龄 <b id="age">0</b> 步</div>
+  <div class="stat">第 <b id="gen">1</b> 代 · 年龄 <b id="age">0</b> 步 <div class="bar life"><div id="life-fill"></div></div></div>
   <div class="stat">推理 <b id="backend">—</b></div>
 </header>
 <main>
@@ -86,6 +89,11 @@
         </div>
       </div>
       <p>小鱼只有 9×9 格的视野，不论东西多大，每格只记一个符号。希腊字母是它没有天生认知的生物，只能靠吃一口、被咬一口，或看见别的鱼被吃掉来学习。</p>
+    </div>
+    <div class="card">
+      <h3>家谱</h3>
+      <div id="history" class="hist"></div>
+      <p>每条小鱼约活 1500 步。底座里的本能代代相传，一生学到的经验存在 W 里，不会遗传。</p>
     </div>
     <div class="card">
       <h3>图鉴与商店</h3>

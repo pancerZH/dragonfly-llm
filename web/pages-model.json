@@ -1,0 +1,8 @@
+{
+  "tag": "models-tank-starter-v6-k8-s0",
+  "assets": {
+    "dragonfly.onnx": "e52dfc46e3043daa35b9a533ad7a7e83ccd3967e520f778264f4ddae23aa4a3c",
+    "embed.bin": "2090bb143ceb5afd616e09606ce6884406000ba88096548fd90cf1782771a5df",
+    "embed.json": "02719e920ef102c43b4f2f750785028d5bd714f264e85572f388d86747d3045d"
+  }
+}
