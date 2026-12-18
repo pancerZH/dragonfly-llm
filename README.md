@@ -1,0 +1,72 @@
+# dragonfly-llm
+
+Clean-slate three-component foundation for single-frame reactive agents: **a Transformer base that stays frozen during life**, plus **two lightweight residual matrices** for within-life adaptation.
+
+No event-history slots, no external search tree, no world model, no auxiliary valence head, and no multi-step reasoning scaffolding.
+
+## Architecture
+
+Every step is a single forward pass on the current frame `x_0 ∈ R^(T × d)` (optional continuous immediate feedback projected into `x_0`) and the current continuous internal physiological state `s ∈ R^(m_s)` (kept **out** of the token sequence):
+
+1. **Frozen-at-life Transformer Base** (`dragonfly/model.py`):
+   Llama-style decoder (RMSNorm, RoPE, GQA, SwiGLU, bidirectional attention), default 4 layers (`d_model = 384`, ~6.5M params), split at `split_layer = 1`.
+2. **Self-Writing Concept Matrix `W_fast ∈ R^(d × k)`** (`dragonfly/core.py`, `W_0 = 0`, `k = 4` or `8`):
+   - **Read** (uniform across all tokens, zero whitelist):
+     `x <- x + (u @ W_t) @ V_concept`
+   - **Write** (at `split_layer`, strictly **before** `M_phys`, zero position index):
+     - `v = v_raw / sqrt(1 + ||v_raw||^2)` (dimension-invariant spherical bound, `||v|| < 1`)
+     - `g_raw = sigmoid(gate_proj(RMSNorm(h_split)))` (no dead zone)
+     - `g = g_raw / max(1, sum_j g_raw)` (`sum_j g_j <= 1` contractive)
+     - `W_{t+1} = W_t + sum_j g_j * u_j (v_j - u_j^T W_t)^T`
+3. **Continuous-State Residual Matrix `M_phys`** (`dragonfly/core.py`, at `split_layer`, strictly **after** `WriteHead`):
+   - `c(s) = phi(s - s_0) ∈ R^M` (exact identity `c(s_0) == 0.0` at neutral reference `s_0`)
+   - `h <- h + sum_m c_m(s) * ((h @ R_m) @ L_m^T)` (unconstrained low-rank channels, default `r = 8`)
+
+## Core Invariants
+
+1. **Base frozen during life**: all lifetime adaptation lives strictly in `W_fast` and `M_phys`.
+2. **Bounded, contractive writes**: `||v|| < 1` and `sum_j g_j <= 1` prevent long-horizon drift and blow-up.
+3. **Fact before drive**: `WriteHead` runs strictly before `M_phys`, keeping factual concept writes invariant to internal physiological state.
+4. **Single-frame, state-isolated**: zero history slots; internal state `s` enters only through `M_phys`.
+
+## Development Recipe Notes
+
+- **Single-stage joint BPTT** (`K = 12` steps): train Base + `V_concept` + `WriteHead` + `M_phys` end-to-end on downstream action loss only (zero middle-layer `aux_head`, zero synthetic teacher-forcing injection).
+- **Metabolic write cost** (`metabolic_write_weight`, training only): add `0.01 * mean(sum_j g_raw_j)` ramped linearly after step 500 to silence background-token write leakage without introducing a zero-gradient gate floor.
+- **Optimizers** (`agent.make_optimizers()`): `Muon` (`dragonfly/muon.py`) on 2-D Transformer block matrices, `AdamW` on embeddings, norms, and matrix/write heads.
+- **`k = 4` vs `k = 8`**: both run on the same code (`DragonflyConfig(concept_dim=...)`); `k = 4` halves temporary memory state, while `k = 8` offers higher capacity headroom for multi-attribute environments.
+
+## Layout
+
+```text
+dragonfly/
+  __init__.py   # public exports
+  model.py      # minimal Llama-style Transformer backbone
+  muon.py       # Muon optimizer for 2-D block matrices
+  core.py       # DragonflyConfig, ConceptWriteHead, StateMatrix, DragonflyAgent
+tests/
+  test_core.py  # invariant, gradient, optimizer, and checkpoint tests
+```
+
+## Quick Start
+
+```bash
+uv run pytest
+```
+
+```python
+import torch
+from dragonfly import DragonflyAgent, DragonflyConfig, metabolic_write_weight
+
+cfg = DragonflyConfig(concept_dim=8, state_dim=1, fb_dim=2, action_dim=4)
+agent = DragonflyAgent(cfg)
+opt_muon, opt_adam = agent.make_optimizers()
+
+B, T = 4, 32
+x0 = torch.randn(B, T, cfg.d_model) * 0.02
+state = torch.zeros(B, cfg.state_dim)
+W = agent.init_W(B, device=x0.device)
+
+logits, W_next, diag = agent.forward_embeds(x0, state, W, write=True, return_diag=True)
+loss = logits.pow(2).mean() + metabolic_write_weight(step=1000) * diag["g_raw_sum"]
+```

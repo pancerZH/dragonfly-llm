@@ -1,0 +1,25 @@
+[project]
+name = "dragonfly"
+version = "0.1.0"
+description = "Clean-slate three-component single-frame architecture: frozen Transformer base + self-writing concept matrix + continuous state matrix"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "torch>=2.7",
+    "numpy",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
