@@ -71,17 +71,24 @@ tests/
 - **Innate vs learned**: pellets `*`, urchins `^` and the shark `P` use the fixed vocabulary;
   every other species is a fixed random novel vector the fish learns about during its life
   through `W_fast`. Look-alike species use vectors with cosine 0.5 to their base.
-- **Lifespan**: training used 16-step lives; soak tests (`web/tools/soak.mjs`) show healthy
-  behaviour over ~1500 steps of carried memory, a hunger trap forming by 2000 and collapse
-  beyond (clearing `W` restores it at once, so the tank itself does not drift). Each fish lives
+- **Object-only memory**: tokens present in every frame (BOS, SEP, feedback slot, last action,
+  water, wall, self) receive small write leaks that accumulate over hundreds of steps and act as
+  a global bias; directed probes (`web/tools/hunger.mjs`) showed fish ignoring all food behind
+  them by age ~150. The game clears those rows of `W` after every step
+  (`Brain.forgetStructure`), which removes the blind spot and roughly doubles food intake.
+- **Lifespan**: training used 16-step lives and degradation still appears past ~2000 steps of
+  carried memory (clearing `W` restores it, so the tank itself does not drift). Each fish lives
   1500 ticks and its successor starts with `W = 0`.
+- **Idle wandering**: in an empty view the model always keeps its heading (the teacher's tie
+  breaker); there the fish takes a random open side turn with probability 0.1.
 
 ```bash
 uv run --group export python scripts/export_onnx.py   # writes web/model/ and checks ORT vs PyTorch
 cd web && npm install && npm run vendor
 node tools/parity.mjs /tmp/parity.json && (cd .. && uv run python scripts/check_web_parity.py /tmp/parity.json)
 node tools/scenarios.mjs                               # 1x1 vs 3x2 predator behaviour
-node tools/soak.mjs --tanks 16 --steps 4000            # long-life soak test
+node tools/soak.mjs --tanks 16 --steps 4000 --wander 0.1 --forget_structure   # long-life soak test
+node tools/hunger.mjs --forget_structure               # front/rear pellet probes over a life
 python3 -m http.server -d . 8000                       # then open http://localhost:8000/
 ```
 

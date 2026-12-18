@@ -15,6 +15,7 @@ const arg = (name, def) => {
 };
 const MORTAL = process.argv.includes("--mortal");
 const WANDER = +arg("wander", 0);
+const FORGET = process.argv.includes("--forget_structure");
 const RESET = +arg("reset_every", 0); // control arm: clear W every RESET steps
 const N = +arg("tanks", 16), STEPS = +arg("steps", 3000), WIN = +arg("window", 500), ARM = arg("arm", "self_write");
 const POP = JSON.parse(arg("pop", JSON.stringify({
@@ -46,7 +47,7 @@ for (let step = 1; step <= STEPS; step++) {
   const out = await brain.forward(items);
   for (let i = 0; i < N; i++) {
     const L = lives[i], tank = L.tank;
-    if (ARM === "self_write") L.W = out[i].W;
+    if (ARM === "self_write") L.W = FORGET ? brain.forgetStructure(out[i].W) : out[i].W;
     if (RESET && step % RESET === 0) L.W = brain.zeroW();
     const choice = chooseAction(out[i].logits, tank.currView, rngs[i], { wander: WANDER });
     if (choice.wander) win.wander++;

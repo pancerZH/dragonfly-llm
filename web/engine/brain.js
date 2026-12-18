@@ -8,6 +8,7 @@ import { TOK, speciesVectors } from "./species.js";
 const T = 166;
 const PREV0 = 1, ACT_POS = 82, CURR0 = 83, FB_POS = 164, SEP_POS = 165;
 const ACT_TOK = [TOK.N, TOK.E, TOK.S, TOK.W];
+const STRUCT_KEYS = [TOK.BOS, TOK.SEP, TOK.FB, TOK.N, TOK.E, TOK.S, TOK.W, TOK.NONE, TOK.DOT, TOK.WALL, TOK.SELF];
 
 export class Brain {
   constructor(ort, session, embedBuf, meta) {
@@ -55,6 +56,37 @@ export class Brain {
       tot += s * s;
     }
     return Math.sqrt(tot);
+  }
+
+  // Structural tokens appear in every frame (BOS, SEP, feedback slot, last action, water, wall, self).
+  // The write head leaks a little into their memory rows each step (training's metabolic write cost
+  // shrinks but does not zero it); over hundreds of steps that memory acts as a global bias. Probes
+  // showed a starving fish ignoring all food behind it by age 150. Clearing these rows after every
+  // write keeps W a memory about objects only: W <- (I - Q Q^T) W, Q an orthonormal basis of their keys.
+  forgetStructure(W) {
+    const d = this.d, k = this.k;
+    if (!this._Q) {
+      this._Q = [];
+      for (const key of STRUCT_KEYS) {
+        const u = Float64Array.from(this.tokEmb.subarray(key * d, key * d + d));
+        for (const q of this._Q) {
+          let p = 0;
+          for (let j = 0; j < d; j++) p += u[j] * q[j];
+          for (let j = 0; j < d; j++) u[j] -= p * q[j];
+        }
+        const n = Math.hypot(...u);
+        this._Q.push(u.map((x) => x / n));
+      }
+    }
+    const out = Float32Array.from(W);
+    for (const q of this._Q) {
+      for (let m = 0; m < k; m++) {
+        let p = 0;
+        for (let j = 0; j < d; j++) p += q[j] * out[j * k + m];
+        for (let j = 0; j < d; j++) out[j * k + m] -= p * q[j];
+      }
+    }
+    return out;
   }
 
   zeroW() {

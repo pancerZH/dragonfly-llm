@@ -105,7 +105,7 @@ function addCoins(n) {
 async function tick() {
   const it = { prevView: tank.prevView, prevAct: tank.prevAct, currView: tank.currView, fb: tank.lastFb, s: tank.stateValue(), W };
   const [out] = await brain.forward([it]);
-  W = out.W;
+  W = brain.forgetStructure(out.W); // memory about objects only, see Brain.forgetStructure
   const choice = chooseAction(out.logits, tank.currView, rng, { wander: WANDER });
   wandering = choice.wander;
   tank.step(choice.act);
