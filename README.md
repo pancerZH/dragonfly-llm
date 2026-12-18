@@ -44,14 +44,29 @@ dragonfly/
   model.py      # minimal Llama-style Transformer backbone
   muon.py       # Muon optimizer for 2-D block matrices
   core.py       # DragonflyConfig, ConceptWriteHead, StateMatrix, DragonflyAgent
+  env.py        # 2-frame transition encoding (T=166), Option-B score_view, map utils
+  data.py       # coherent K=16 same-map developmental trajectory generator
+  train.py      # single-stage joint BPTT trainer (Muon + AdamW + metabolic write cost)
+  eval.py       # OOD 6-benchmark suite (F1, T1, T2, T3, T_cap, T_social) + write probe
 tests/
-  test_core.py  # invariant, gradient, optimizer, and checkpoint tests
+  test_core.py      # invariant, gradient, optimizer, and checkpoint tests
+  test_pipeline.py  # encoding, generator, trainer, and eval pipeline tests
 ```
 
 ## Quick Start
 
 ```bash
 uv run pytest
+
+# Train starter-v1 (k=8, 2-frame transition window, coherent K=16 rollouts)
+uv run python -m dragonfly.train \
+  --concept_dim 8 --k_steps 16 --n_episodes 60000 --steps 8000 \
+  --batch_size 32 --grad_accum 2 \
+  --write_cost 0.02 --write_cost_delay 800 --write_cost_ramp 600 \
+  --workers 12 --seed 0 --save ckpt/starter-v6-k8-s0.pt
+
+# Evaluate on unseen OOD tokens (seeds 101, 102, 103)
+uv run python -m dragonfly.eval --ckpt ckpt/starter-v6-k8-s0.pt --seed 101 --lives 64
 ```
 
 ```python
