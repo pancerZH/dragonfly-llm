@@ -1,7 +1,7 @@
 // Cyber tank: idle loop, economy, save/load, UI wiring.
 
 import * as ort from "./vendor/ort.min.mjs";
-import { Brain, chooseAction } from "./engine/brain.js";
+import { Brain, sampleAction } from "./engine/brain.js";
 import { Tank, populate, speciesKey, SPECIES_IDS, VIEW } from "./engine/world.js";
 import { SPECIES } from "./engine/species.js";
 import { Rng } from "./engine/rng.js";
@@ -9,13 +9,13 @@ import { Renderer, keyColor, keyGlyph } from "./render.js";
 import { spriteCanvas, checkSprites } from "./sprites.js";
 
 const SAVE_KEY = "dragonfly-tank-v1";
-const MODEL_VER = "starter-v6-k8-s0";
+const MODEL_VER = "starter-v7-k8-s0";
 const TICK_MS = { 1: 500, 2: 250, 4: 125 };
-// The model was trained on short lives (16-step BPTT, evals of a few hundred steps). Soak tests show
-// healthy behaviour for ~1500 steps of carried memory, a hunger trap forming by 2000 and collapse
-// beyond, so each fish lives LIFESPAN ticks (about 12 minutes at 1x) and then hatches a successor
-// with empty memory.
-const LIFESPAN = 1500;
+// Soak tests (tools/soak.mjs) keep v7 healthy over 6000 steps of carried memory; a fish lives that
+// long (about 50 minutes at 1x) and then hatches a successor with empty memory.
+const LIFESPAN = 6000;
+// The model's probabilities are calibrated (e.g. ~12% side turns in open water), so sample them as is.
+const TEMP = 1;
 const OFFLINE_CAP_S = 8 * 3600;
 
 // Shop: price, cap in tank. Order = unlock order in the list.
@@ -33,7 +33,6 @@ const SHOP = [
 ];
 const FEEDER_PRICE = 300;
 const STARTER = { pellet: 6, krill: 5, lantern: 4, urchin: 2, puffer: 2 }; // also used by tools/soak.mjs --game
-const WANDER = 0.1; // see chooseAction: random turns only when the view is empty
 const MAX_PELLETS = 6;
 const BELIEF_TEXT = { like: "喜欢", fear: "害怕", neutral: "无所谓", unseen: "未接触" };
 
@@ -43,7 +42,6 @@ let st; // persistent game state besides the tank
 let speed = 1, paused = false, fishEye = false;
 let lastTick = performance.now(), tickDur = TICK_MS[1];
 let beliefQueue = [];
-let wandering = false;
 
 function newState() {
   return { coins: 30, gen: 1, age: 0, learned: {}, seen: {}, beliefs: {}, earned: 0, playMs: 0, savedAt: Date.now(), rate: 0, history: [] };
@@ -65,11 +63,17 @@ function save() {
 function load() {
   try {
     const o = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
-    if (!o || o.model !== MODEL_VER) return false;
+    if (!o) return false;
     st = o.st;
     tank = Tank.fromJSON(o.tank);
-    const bytes = Uint8Array.from(atob(o.W), (ch) => ch.charCodeAt(0));
-    W = new Float32Array(bytes.buffer);
+    if (o.model === MODEL_VER) {
+      const bytes = Uint8Array.from(atob(o.W), (ch) => ch.charCodeAt(0));
+      W = new Float32Array(bytes.buffer);
+    } else {
+      // A new model cannot read the old one's memory: keep the tank, coins and family, clear W.
+      W = brain.zeroW();
+      toast("小鱼换了一个新大脑：鱼缸和泡泡币都还在，这一生学到的东西要重新学");
+    }
     rng = new Rng(o.rng);
     const away = Math.min(OFFLINE_CAP_S, (Date.now() - st.savedAt) / 1000);
     const gain = Math.floor(away * (st.rate || 0) * 0.3);
@@ -105,10 +109,8 @@ function addCoins(n) {
 async function tick() {
   const it = { prevView: tank.prevView, prevAct: tank.prevAct, currView: tank.currView, fb: tank.lastFb, s: tank.stateValue(), W };
   const [out] = await brain.forward([it]);
-  W = brain.forgetStructure(out.W); // memory about objects only, see Brain.forgetStructure
-  const choice = chooseAction(out.logits, tank.currView, rng, { wander: WANDER });
-  wandering = choice.wander;
-  tank.step(choice.act);
+  W = out.W;
+  tank.step(sampleAction(out.logits, rng, TEMP));
   st.age++;
   for (const ev of tank.events) onEvent(ev);
   if (!tank.fish.alive) newLife(tank.fish.cause === "shark" ? "被鲨鱼吃掉了" : "离开了");
@@ -219,8 +221,6 @@ function updateHud() {
     $("history").innerHTML = hist || "<div>第一代小鱼还在长大</div>";
   }
   drawEye();
-  $("mode").textContent = wandering ? "闲逛：视野里空无一物，随机拐弯" : "模型决策";
-  $("mode").className = wandering ? "wander" : "";
   drawMemory();
   renderShop();
 }

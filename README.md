@@ -61,7 +61,7 @@ tests/
 
 ## Cyber Tank (browser idle game)
 
-`web/` is a pixel-art idle game driven by the starter-v1 model running in the browser
+`web/` is a pixel-art idle game driven by the starter-v1 model (checkpoint `starter-v7-k8-s0`) running in the browser
 (onnxruntime-web, WebGPU with WASM fallback). Rules live once, in JavaScript (`web/engine/`):
 
 - **Sensor layer**: the tank is a logic grid; creatures of any size occupy a footprint and every
@@ -71,24 +71,22 @@ tests/
 - **Innate vs learned**: pellets `*`, urchins `^` and the shark `P` use the fixed vocabulary;
   every other species is a fixed random novel vector the fish learns about during its life
   through `W_fast`. Look-alike species use vectors with cosine 0.5 to their base.
-- **Object-only memory**: tokens present in every frame (BOS, SEP, feedback slot, last action,
-  water, wall, self) receive small write leaks that accumulate over hundreds of steps and act as
-  a global bias; directed probes (`web/tools/hunger.mjs`) showed fish ignoring all food behind
-  them by age ~150. The game clears those rows of `W` after every step
-  (`Brain.forgetStructure`), which removes the blind spot and roughly doubles food intake.
-- **Lifespan**: training used 16-step lives and degradation still appears past ~2000 steps of
-  carried memory (clearing `W` restores it, so the tank itself does not drift). Each fish lives
-  1500 ticks and its successor starts with `W = 0`.
-- **Idle wandering**: in an empty view the model always keeps its heading (the teacher's tie
-  breaker); there the fish takes a random open side turn with probability 0.1.
+- **No behaviour patches**: since checkpoint v7 (64-step TBPTT, quiet-step write penalty, calibrated
+  open-water turning) the game samples the model's action distribution as is (temperature 1) and
+  keeps `W` untouched. Soak tests (16 tanks, 6000 steps) stay healthy, and directed probes
+  (`web/tools/hunger.mjs`) still find food anywhere in view, front or rear, at age 3000.
+- **Lifespan**: each fish lives 6000 ticks, the tested range, and its successor starts with `W = 0`.
+- **Neutral lantern fish are shy**: touching one makes it swim off. As a solid obstacle (`--species
+  '{"lantern":{"contact":"solid"}}'`) bumps grow with age: a starving fish keeps pushing toward a
+  pellet behind it, and after ~1500 steps of memory a single bump can make it seek the lantern.
 
 ```bash
 uv run --group export python scripts/export_onnx.py   # writes web/model/ and checks ORT vs PyTorch
 cd web && npm install && npm run vendor
 node tools/parity.mjs /tmp/parity.json && (cd .. && uv run python scripts/check_web_parity.py /tmp/parity.json)
 node tools/scenarios.mjs                               # 1x1 vs 3x2 predator behaviour
-node tools/soak.mjs --tanks 16 --steps 4000 --wander 0.1 --forget_structure   # long-life soak test
-node tools/hunger.mjs --forget_structure               # front/rear pellet probes over a life
+node tools/soak.mjs --tanks 16 --steps 6000 --window 1000   # long-life soak test
+node tools/hunger.mjs [--solid_lantern]                # front/rear pellet and lantern probes over a life
 python3 -m http.server -d . 8000                       # then open http://localhost:8000/
 ```
 

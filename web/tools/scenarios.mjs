@@ -3,8 +3,9 @@
 import * as ort from "onnxruntime-node";
 import { Brain, softmax } from "../engine/brain.js";
 import { Tank } from "../engine/world.js";
+const MODEL_DIR = process.argv.includes("--model") ? process.argv[process.argv.indexOf("--model") + 1] : new URL("../model", import.meta.url).pathname;
 
-const brain = await Brain.load(ort, new URL("../model", import.meta.url).pathname);
+const brain = await Brain.load(ort, MODEL_DIR);
 const S = [0.4, 0.0, -0.25, -0.35, -0.45];
 
 // fish at (7,7) arrived from the south (prevAct N); returns P(action) at each state s.

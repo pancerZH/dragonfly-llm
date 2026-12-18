@@ -17,7 +17,7 @@ ACT_TOK = (4, 5, 6, 7)
 @torch.no_grad()
 def main() -> None:
     dump = json.load(open(sys.argv[1]))
-    agent, _ = DragonflyAgent.load_checkpoint(sys.argv[2] if len(sys.argv) > 2 else "ckpt/starter-v6-k8-s0.pt", device="cpu")
+    agent, _ = DragonflyAgent.load_checkpoint(sys.argv[2] if len(sys.argv) > 2 else "ckpt/starter-v7-k8-s0.pt", device="cpu")
     agent.float()
     vecs = {int(k): torch.tensor(v) for k, v in dump["vecs"].items()}
     emb = agent.base.tok_emb.weight

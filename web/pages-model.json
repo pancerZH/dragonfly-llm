@@ -1,8 +1,8 @@
 {
-  "tag": "models-tank-starter-v6-k8-s0",
+  "tag": "models-tank-starter-v7-k8-s0",
   "assets": {
-    "dragonfly.onnx": "e52dfc46e3043daa35b9a533ad7a7e83ccd3967e520f778264f4ddae23aa4a3c",
-    "embed.bin": "2090bb143ceb5afd616e09606ce6884406000ba88096548fd90cf1782771a5df",
-    "embed.json": "02719e920ef102c43b4f2f750785028d5bd714f264e85572f388d86747d3045d"
+    "dragonfly.onnx": "675618860248f01580e68e60b6f0ea5930b5cf38b2edff71388cc7970040f934",
+    "embed.bin": "ab7f130b34ea55104e432dd50f53a1b847fed2521c8d5d1dade40205816d1225",
+    "embed.json": "6b383f14f807a72aafb5f22857574e8fb96b1f9ec7eac4bd048e2b7767f0641c"
   }
 }

@@ -8,7 +8,6 @@ import { TOK, speciesVectors } from "./species.js";
 const T = 166;
 const PREV0 = 1, ACT_POS = 82, CURR0 = 83, FB_POS = 164, SEP_POS = 165;
 const ACT_TOK = [TOK.N, TOK.E, TOK.S, TOK.W];
-const STRUCT_KEYS = [TOK.BOS, TOK.SEP, TOK.FB, TOK.N, TOK.E, TOK.S, TOK.W, TOK.NONE, TOK.DOT, TOK.WALL, TOK.SELF];
 
 export class Brain {
   constructor(ort, session, embedBuf, meta) {
@@ -56,37 +55,6 @@ export class Brain {
       tot += s * s;
     }
     return Math.sqrt(tot);
-  }
-
-  // Structural tokens appear in every frame (BOS, SEP, feedback slot, last action, water, wall, self).
-  // The write head leaks a little into their memory rows each step (training's metabolic write cost
-  // shrinks but does not zero it); over hundreds of steps that memory acts as a global bias. Probes
-  // showed a starving fish ignoring all food behind it by age 150. Clearing these rows after every
-  // write keeps W a memory about objects only: W <- (I - Q Q^T) W, Q an orthonormal basis of their keys.
-  forgetStructure(W) {
-    const d = this.d, k = this.k;
-    if (!this._Q) {
-      this._Q = [];
-      for (const key of STRUCT_KEYS) {
-        const u = Float64Array.from(this.tokEmb.subarray(key * d, key * d + d));
-        for (const q of this._Q) {
-          let p = 0;
-          for (let j = 0; j < d; j++) p += u[j] * q[j];
-          for (let j = 0; j < d; j++) u[j] -= p * q[j];
-        }
-        const n = Math.hypot(...u);
-        this._Q.push(u.map((x) => x / n));
-      }
-    }
-    const out = Float32Array.from(W);
-    for (const q of this._Q) {
-      for (let m = 0; m < k; m++) {
-        let p = 0;
-        for (let j = 0; j < d; j++) p += q[j] * out[j * k + m];
-        for (let j = 0; j < d; j++) out[j * k + m] -= p * q[j];
-      }
-    }
-    return out;
   }
 
   zeroW() {
@@ -182,7 +150,7 @@ export function softmax(logits, temp = 1) {
   return e.map((x) => x / s);
 }
 
-export function sampleAction(logits, rng, temp = 0.25) {
+export function sampleAction(logits, rng, temp = 1) {
   const p = softmax(logits, temp);
   let u = rng.next();
   for (let i = 0; i < 4; i++) {
@@ -190,27 +158,4 @@ export function sampleAction(logits, rng, temp = 0.25) {
     if (u <= 0) return i;
   }
   return 3;
-}
-
-const OPPOSITE = [2, 3, 0, 1];
-
-// True when the 9x9 view holds nothing but water, walls and the fish itself.
-export function emptyView(view) {
-  for (const k of view) if (k !== TOK.DOT && k !== TOK.WALL && k !== TOK.SELF) return false;
-  return true;
-}
-
-// The model's action, plus idle wandering: in an empty view every direction is worth the same to
-// the training teacher and only a tiny heading bonus breaks the tie, which the model learned as
-// "always straight on". There, with probability `wander`, the fish takes a random open
-// perpendicular turn instead. Whenever anything is in view the model decides alone.
-export function chooseAction(logits, view, rng, { temp = 0.25, wander = 0 } = {}) {
-  const act = sampleAction(logits, rng, temp);
-  if (!wander || !emptyView(view) || rng.next() >= wander) return { act, wander: false };
-  const turns = [0, 1, 2, 3].filter((d) => {
-    if (d === act || d === OPPOSITE[act]) return false;
-    const [dr, dc] = DELTAS[d];
-    return view[(HALF + dr) * VIEW + HALF + dc] === TOK.DOT;
-  });
-  return turns.length ? { act: rng.pick(turns), wander: true } : { act, wander: false };
 }

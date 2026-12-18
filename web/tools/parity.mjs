@@ -5,8 +5,9 @@ import { writeFileSync } from "node:fs";
 import { Brain, sampleAction } from "../engine/brain.js";
 import { Tank, populate, SPECIES_IDS } from "../engine/world.js";
 import { Rng } from "../engine/rng.js";
+const MODEL_DIR = process.argv.includes("--model") ? process.argv[process.argv.indexOf("--model") + 1] : new URL("../model", import.meta.url).pathname;
 
-const brain = await Brain.load(ort, new URL("../model", import.meta.url).pathname);
+const brain = await Brain.load(ort, MODEL_DIR);
 const tank = new Tank({ seed: 5 });
 populate(tank, { pellet: 4, urchin: 3, shark: 1, krill: 4, goldkrill: 2, baitkrill: 2, puffer: 3, octopus: 1, piranha: 2, lantern: 4 });
 const rng = new Rng(9);

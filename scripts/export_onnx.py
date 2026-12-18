@@ -92,7 +92,7 @@ def collect_transitions(n_steps: int = 64) -> list[tuple[np.ndarray, tuple[float
 @torch.no_grad()
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="ckpt/starter-v6-k8-s0.pt")
+    ap.add_argument("--ckpt", default="ckpt/starter-v7-k8-s0.pt")
     ap.add_argument("--out", default="web/model")
     args = ap.parse_args()
     out = Path(args.out)

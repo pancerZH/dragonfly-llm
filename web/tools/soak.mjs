@@ -1,28 +1,32 @@
 // Long-life soak test of the tank rules + model (P0 gate).
-// Usage: node tools/soak.mjs [--tanks 16] [--steps 3000] [--window 500] [--arm self_write|frozen] [--json out.json]
+// Usage: node tools/soak.mjs [--model dir] [--tanks 16] [--steps 3000] [--window 500] [--temp 1]
+//   [--arm self_write|frozen] [--reset_every N] [--mortal] [--pop JSON] [--species JSON] [--json out.json]
 // A dead fish is replaced by a fresh one (W = 0, energy reset), so every tank keeps running.
 
 import * as ort from "onnxruntime-node";
 import { writeFileSync } from "node:fs";
-import { Brain, chooseAction } from "../engine/brain.js";
+import { Brain, sampleAction } from "../engine/brain.js";
 import { Tank, populate, speciesKey } from "../engine/world.js";
 import { SPECIES } from "../engine/species.js";
 import { Rng } from "../engine/rng.js";
+const MODEL_DIR = process.argv.includes("--model") ? process.argv[process.argv.indexOf("--model") + 1] : new URL("../model", import.meta.url).pathname;
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
   return i < 0 ? def : process.argv[i + 1];
 };
 const MORTAL = process.argv.includes("--mortal");
-const WANDER = +arg("wander", 0);
-const FORGET = process.argv.includes("--forget_structure");
+const TEMP = +arg("temp", 1); // sampling temperature
 const RESET = +arg("reset_every", 0); // control arm: clear W every RESET steps
 const N = +arg("tanks", 16), STEPS = +arg("steps", 3000), WIN = +arg("window", 500), ARM = arg("arm", "self_write");
 const POP = JSON.parse(arg("pop", JSON.stringify({
   pellet: 5, urchin: 3, shark: 1, krill: 5, goldkrill: 2, baitkrill: 2, puffer: 3, octopus: 1, piranha: 2, lantern: 4,
 })));
 
-const brain = await Brain.load(ort, new URL("../model", import.meta.url).pathname, { intraOpNumThreads: 8 });
+// --species '{"lantern":{"contact":"solid"}}' overrides catalog fields to test rule variants
+for (const [k, v] of Object.entries(JSON.parse(arg("species", "{}")))) Object.assign(SPECIES[k], v);
+
+const brain = await Brain.load(ort, MODEL_DIR, { intraOpNumThreads: 8 });
 const lives = Array.from({ length: N }, (_, i) => newLife(i, 0));
 const rngs = Array.from({ length: N }, (_, i) => new Rng(1000 + i));
 const probeSp = Object.keys(SPECIES).filter((s) => !["rock", "pellet"].includes(s));
@@ -33,7 +37,7 @@ function newLife(i, gen) {
   return { tank, W: brain.zeroW(), gen, age: 0, recent: [], run: 0, lastAct: -1 };
 }
 
-const blank = () => ({ wander: 0, runSum: 0, runs: 0, steps: 0, energy: 0, zeroE: 0, bucket: [[0, 0], [0, 0], [0, 0], [0, 0]], stuck: 0, contacts: {}, deaths: {}, ages: [], nearShark: 0, preyWitness: 0 });
+const blank = () => ({ runSum: 0, runs: 0, steps: 0, energy: 0, zeroE: 0, bucket: [[0, 0], [0, 0], [0, 0], [0, 0]], stuck: 0, contacts: {}, deaths: {}, ages: [], nearShark: 0, preyWitness: 0 });
 let win = blank();
 const report = [];
 const t0 = Date.now();
@@ -47,17 +51,16 @@ for (let step = 1; step <= STEPS; step++) {
   const out = await brain.forward(items);
   for (let i = 0; i < N; i++) {
     const L = lives[i], tank = L.tank;
-    if (ARM === "self_write") L.W = FORGET ? brain.forgetStructure(out[i].W) : out[i].W;
+    if (ARM === "self_write") L.W = out[i].W;
     if (RESET && step % RESET === 0) L.W = brain.zeroW();
-    const choice = chooseAction(out[i].logits, tank.currView, rngs[i], { wander: WANDER });
-    if (choice.wander) win.wander++;
-    if (choice.act === L.lastAct) L.run++;
+    const act = sampleAction(out[i].logits, rngs[i], TEMP);
+    if (act === L.lastAct) L.run++;
     else {
       if (L.run) { win.runSum += L.run; win.runs++; }
       L.run = 1;
-      L.lastAct = choice.act;
+      L.lastAct = act;
     }
-    tank.step(choice.act);
+    tank.step(act);
     L.age++;
     win.steps++;
     const bk = win.bucket[Math.min(3, Math.floor(eBefore[i] / 25))];
@@ -94,7 +97,7 @@ for (let step = 1; step <= STEPS; step++) {
     const row = {
       step, perStep: +((Date.now() - t0) / step).toFixed(1),
       meanEnergy: +(win.energy / win.steps).toFixed(1), stuckFrac: +(win.stuck / win.steps).toFixed(3),
-      wanderFrac: +(win.wander / win.steps).toFixed(3), meanStraightRun: +(win.runSum / Math.max(1, win.runs)).toFixed(2),
+      meanStraightRun: +(win.runSum / Math.max(1, win.runs)).toFixed(2),
       zeroEnergyFrac: +(win.zeroE / win.steps).toFixed(3),
       per1k: Object.fromEntries(Object.entries(win.contacts).sort().map(([k, v]) => [k, +((1000 * v) / win.steps).toFixed(1)])),
       deaths: win.deaths, nearSharkPer1k: +((1000 * win.nearShark) / win.steps).toFixed(1), preyEvents: win.preyWitness,

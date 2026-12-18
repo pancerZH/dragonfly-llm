@@ -51,7 +51,6 @@
   #loading .bar { width:260px; height:12px; }
   .bar.life { width:70px; height:6px; border-color:var(--m); box-shadow:none; }
   #life-fill { height:100%; width:0; background:var(--m); }
-  #mode { color:var(--c); } #mode.wander { color:var(--y); }
   .hist { font-size:12px; color:#9fb3c8; max-height:120px; overflow:auto; }
   #load-fill { height:100%; width:0; background:var(--c); box-shadow:0 0 10px var(--c); }
   footer { padding:6px 18px 24px; color:#5b748a; font-size:12px; }
@@ -87,7 +86,6 @@
         <div>
           <canvas id="mem" width="126" height="60"></canvas>
           <p>8 维快记忆 W</p>
-          <p id="mode">模型决策</p>
         </div>
       </div>
       <p>小鱼只有 9×9 格的视野，不论东西多大，每格只记一个符号。希腊字母是它没有天生认知的生物，只能靠吃一口、被咬一口，或看见别的鱼被吃掉来学习。</p>
@@ -95,7 +93,7 @@
     <div class="card">
       <h3>家谱</h3>
       <div id="history" class="hist"></div>
-      <p>每条小鱼约活 1500 步。底座里的本能代代相传，一生学到的经验存在 W 里，不会遗传。</p>
+      <p>每条小鱼约活 6000 步。底座里的本能代代相传，一生学到的经验存在 W 里，不会遗传。</p>
     </div>
     <div class="card">
       <h3>图鉴与商店</h3>
