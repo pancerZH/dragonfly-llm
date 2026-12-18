@@ -164,6 +164,7 @@ def test_end_to_end_tiny_train_and_eval_smoke(tmp_path):
         write_cost=0.01,
         write_cost_delay=2,
         write_cost_ramp=2,
+        anchor_innate_w0=True,
         k_steps=8,
         n_episodes=32,
         dev_episodes=16,

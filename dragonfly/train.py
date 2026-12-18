@@ -110,6 +110,9 @@ def train_starter(args: argparse.Namespace) -> dict:
             loss_ce = torch.tensor(0.0, device=device)
             g_sum = torch.tensor(0.0, device=device)
             need_diag = args.write_cost > 0.0
+            # On episodes containing ZERO novel tokens (pure innate), keep W=0 (write=False) when enabled so
+            # the base stays cleanly calibrated at W=0 across all t=0..K-1 and never dumps a `.` bias at t=0.
+            has_novel_ep = (b_codes >= NOVEL_BASE).any(dim=(1, 2))  # (B,)
             with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
                 for t in range(args.k_steps):
                     x0 = agent.embed_tokens(
@@ -120,10 +123,14 @@ def train_starter(args: argparse.Namespace) -> dict:
                         novel_base=NOVEL_BASE,
                     )
                     if need_diag:
-                        lg, W, diag = agent.forward_embeds(x0, b_states[:, t, :], W, write=True, return_diag=True)
+                        lg, W_next, diag = agent.forward_embeds(x0, b_states[:, t, :], W, write=True, return_diag=True)
                         g_sum = g_sum + diag["g_raw_sum"]
                     else:
-                        lg, W = agent.forward_embeds(x0, b_states[:, t, :], W, write=True)
+                        lg, W_next = agent.forward_embeds(x0, b_states[:, t, :], W, write=True)
+                    if args.anchor_innate_w0 and not bool(has_novel_ep.all()):
+                        W = torch.where(has_novel_ep[:, None, None], W_next, W)
+                    else:
+                        W = W_next
                     loss_ce = loss_ce + F.cross_entropy(lg, b_acts[:, t])
 
             micro_loss = (loss_ce + w_cost * g_sum) / float(args.k_steps * args.grad_accum)
@@ -251,9 +258,10 @@ def main() -> None:
     p.add_argument("--concept_dim", type=int, default=8)
     p.add_argument("--key_mode", choices=("x0", "l1_proj"), default="x0")
     p.add_argument("--n_layer", type=int, default=4)
-    p.add_argument("--write_cost", type=float, default=0.01)
-    p.add_argument("--write_cost_delay", type=int, default=500)
-    p.add_argument("--write_cost_ramp", type=int, default=500)
+    p.add_argument("--write_cost", type=float, default=0.015)
+    p.add_argument("--write_cost_delay", type=int, default=800)
+    p.add_argument("--write_cost_ramp", type=int, default=600)
+    p.add_argument("--anchor_innate_w0", action="store_true", default=True)
     p.add_argument("--k_steps", type=int, default=16)
     p.add_argument("--n_episodes", type=int, default=60_000)
     p.add_argument("--dev_episodes", type=int, default=1024)

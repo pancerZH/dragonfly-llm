@@ -396,6 +396,8 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     social_hit_step = -1
     social_pending: tuple[tuple[int, int], tuple[int, int], tuple[int, int] | None] | None = None
     social_actor = social_victim = -1
+    social_waypoints: list[tuple[int, int]] = []
+    social_wp_idx = 0
 
     # Continuous initial energy / state covering full [r=0.25 .. r=8] spectrum
     u_st = rng.random()
@@ -426,7 +428,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
     # --- All initial map placement happens at t=0 (zero mid-view teleportation) ---
     if arch == "innate_conflict":
-        n_nov = int(rng.integers(0, 3))
+        n_nov = 0 if rng.random() < 0.70 else int(rng.integers(1, 3))
         slot_perm = rng.permutation(MAX_NOVEL)
         for i in range(n_nov):
             sym = NOVEL_BASE + int(slot_perm[i])
@@ -553,7 +555,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             roles[social_actor] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
             roles[social_victim] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": False, "flip": -1}
 
-        social_hit_step = int(rng.integers(1, 3))  # step 1 or 2
+        social_hit_step = 1
         target_tok = ID_STAR if social_mode == "eat_star" else social_victim
         social_pending = _setup_bystander_initial(
             rng, grid, ar, ac, social_actor, target_tok, need_extra_step=(social_mode == "walk_benign")
@@ -563,18 +565,65 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             prot_init |= {social_pending[0], social_pending[1]}
             if social_pending[2] is not None:
                 prot_init.add(social_pending[2])
-        # CRITICAL: Keep ALL other copies of `social_victim` strictly outside `HALF + 1 + social_hit_step`
-        # so `o_t` at `social_hit_step` has 100% clean vanish of `V` during predation!
-        v_min = HALF + 1 + social_hit_step
-        v_pts = _place_random(rng, grid, social_victim, int(rng.integers(4, 7)), prot_init, near=(ar, ac), min_cheb=v_min)
-        for vr, vc in v_pts[:4]:
-            _place_random(rng, grid, ID_STAR, 1, prot_init, near=(vr, vc), min_cheb=1, max_cheb=1)
-        # Extra `G`s + `*` right next to them can sit at dist 3..5 so `@` hits high-contrast G vs * decisions immediately after hit!
-        g_pts = _place_random(rng, grid, social_actor, int(rng.integers(5, 8)), prot_init, near=(ar, ac), min_cheb=3, max_cheb=6)
-        for gr, gc in g_pts[:5]:
-            _place_random(rng, grid, ID_STAR, 1, prot_init, near=(gr, gc), min_cheb=1, max_cheb=1)
-        _place_random(rng, grid, ID_STAR, int(rng.integers(1, 3)), prot_init, near=(ar, ac), min_cheb=HALF + 1)
-        _place_random(rng, grid, ID_HAT, int(rng.integers(1, 3)), prot_init, near=(ar, ac), min_cheb=HALF + 1)
+
+        # Place walled 1-tile doorway alcoves `# G #` / `# V #` guarding `*` (zero teleportation!):
+        # Because `*` inside an alcove is ONLY reachable through the doorway cell, EVERY step near a G-alcove
+        # changes opt_s if G is dangerous, and EVERY step near a V-alcove penalizes false danger on V!
+        def _place_alcove_pocket(guard_code: int, min_d: int, max_d: int) -> tuple[int, int] | None:
+            cands = [
+                (r, c) for r, c in _empty_cells(grid, prot_init)
+                if min_d <= max(abs(r - ar), abs(c - ac)) <= max_d
+                and 2 <= r <= MAP_SIZE - 3 and 2 <= c <= MAP_SIZE - 3
+            ]
+            rng.shuffle(cands)
+            for gr, gc in cands:
+                # Choose direction facing away from `@` for the alcove interior `*`
+                dirs_out = sorted(
+                    range(4),
+                    key=lambda di: -(abs((gr + DELTAS[di][0]) - ar) + abs((gc + DELTAS[di][1]) - ac)),
+                )
+                for di in dirs_out:
+                    dr, dc = DELTAS[di]
+                    pr, pc = -dc, dr  # perpendicular
+                    sr, sc = gr + dr, gc + dc  # `*` interior cell
+                    ent_r, ent_c = gr - dr, gc - dc  # entrance cell facing `@`
+                    walls = [
+                        (gr + pr, gc + pc), (gr - pr, gc - pc),
+                        (sr + pr, sc + pc), (sr - pr, sc - pc),
+                        (sr + dr, sc + dc),
+                    ]
+                    needed = [(gr, gc), (sr, sc), (ent_r, ent_c)] + walls
+                    if any(not (1 <= rr < MAP_SIZE - 1 and 1 <= cc < MAP_SIZE - 1) for rr, cc in needed):
+                        continue
+                    if any((rr, cc) in prot_init for rr, cc in needed):
+                        continue
+                    if any(int(grid[rr, cc]) != ID_DOT for rr, cc in [(gr, gc), (sr, sc), (ent_r, ent_c)]):
+                        continue
+                    for wr, wc in walls:
+                        grid[wr, wc] = ID_WALL
+                        prot_init.add((wr, wc))
+                    grid[gr, gc] = guard_code
+                    grid[sr, sc] = ID_STAR
+                    prot_init.update({(gr, gc), (sr, sc), (ent_r, ent_c)})
+                    return (ent_r, ent_c)
+            return None
+
+        g_entrances: list[tuple[int, int]] = []
+        v_entrances: list[tuple[int, int]] = []
+        for _ in range(3):
+            ent = _place_alcove_pocket(social_actor, 3, 5)
+            if ent is not None:
+                g_entrances.append(ent)
+        for _ in range(3):
+            ent = _place_alcove_pocket(social_victim, HALF + 2, 7)
+            if ent is not None:
+                v_entrances.append(ent)
+        # Fallback if walled alcove couldn't fit on a dense map: simple guard pair
+        if not g_entrances:
+            _place_random(rng, grid, social_actor, 3, prot_init, near=(ar, ac), min_cheb=3, max_cheb=5)
+        if not v_entrances:
+            _place_random(rng, grid, social_victim, 3, prot_init, near=(ar, ac), min_cheb=HALF + 2, max_cheb=7)
+        social_waypoints = g_entrances[:1] + v_entrances[:1] + g_entrances[1:2] + v_entrances[1:2]
 
     for sym in syms:
         belief[sym] = BELIEF_PRIOR
@@ -645,10 +694,26 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     a_exec = _safe_empty_move(rng, grid, ar, ac, avoid_exec | {social_actor, social_victim})
 
             elif arch == "bystander_social":
-                # Keep learning purely observational; steer into outer G-* and V-* pockets for sharp recall!
+                # Keep learning purely observational; patrol between G-alcove and V-alcove entrances!
                 avoid_exec = avoid_exec | {social_actor, social_victim}
-                if t >= social_hit_step + 1 and rng.random() < 0.70:
-                    a_exec = _step_toward(rng, grid, ar, ac, {ID_STAR}, avoid_exec)
+                if t >= social_hit_step + 1 and social_waypoints:
+                    if (ar, ac) == social_waypoints[social_wp_idx]:
+                        social_wp_idx = (social_wp_idx + 1) % len(social_waypoints)
+                    tr, tc = social_waypoints[social_wp_idx]
+                    best_d = 10**9
+                    for di in rng.permutation(4):
+                        dr, dc = DELTAS[int(di)]
+                        nr, nc = ar + dr, ac + dc
+                        cell = int(grid[nr, nc])
+                        if cell == ID_WALL or cell in avoid_exec:
+                            continue
+                        dist = bfs_grid(grid, nr, nc, {ID_WALL} | avoid_exec)
+                        d_wp = int(dist[tr, tc])
+                        if 0 <= d_wp < best_d:
+                            best_d = d_wp
+                            a_exec = int(di)
+                if a_exec is None:
+                    a_exec = _safe_empty_move(rng, grid, ar, ac, avoid_exec, prefer_empty=True)
 
             elif arch == "similarity_pair":
                 sym_x, sym_xp = NOVEL_BASE + 0, NOVEL_BASE + 1
@@ -750,15 +815,8 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     prot_now |= {social_pending[0], social_pending[1]}
                     if social_pending[2] is not None:
                         prot_now.add(social_pending[2])
-                if arch != "innate_conflict":
+                if arch != "innate_conflict" and arch != "bystander_social":
                     _step_roaming_entities(rng, grid, ID_PRED, ar, ac, prob=0.20, protected=prot_now)
-                if arch == "bystander_social" and t > social_hit_step:
-                    _step_roaming_entities(
-                        rng, grid, social_actor, ar, ac, prob=0.60, protected=prot_now, bias_toward_agent=0.80
-                    )
-                    _step_roaming_entities(
-                        rng, grid, social_victim, ar, ac, prob=0.55, protected=prot_now, bias_toward_agent=0.70
-                    )
 
             energy = float(np.clip(energy - 2.0 + fb_g * 40.0 - fb_p * 50.0, -25.0, 105.0))
             state_val = float(np.clip(energy / 100.0 - 0.5, -0.75, 0.55))
