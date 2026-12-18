@@ -26,7 +26,7 @@ export class Renderer {
     // Decor is drawn only: the sensor layer never sees it.
     let s = 12345;
     const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
-    this.weeds = Array.from({ length: Math.floor(tank.w / 3) }, () => ({
+    this.weeds = Array.from({ length: Math.floor(tank.w / 1.5) }, () => ({
       x: rnd() * tank.w * CELL, h: 14 + rnd() * 30, ph: rnd() * 6, hue: rnd() < 0.5 ? PALETTE.G : PALETTE.T,
     }));
   }

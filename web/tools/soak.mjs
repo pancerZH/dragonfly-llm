@@ -4,7 +4,7 @@
 
 import * as ort from "onnxruntime-node";
 import { writeFileSync } from "node:fs";
-import { Brain, sampleAction } from "../engine/brain.js";
+import { Brain, chooseAction } from "../engine/brain.js";
 import { Tank, populate, speciesKey } from "../engine/world.js";
 import { SPECIES } from "../engine/species.js";
 import { Rng } from "../engine/rng.js";
@@ -14,6 +14,7 @@ const arg = (name, def) => {
   return i < 0 ? def : process.argv[i + 1];
 };
 const MORTAL = process.argv.includes("--mortal");
+const WANDER = +arg("wander", 0);
 const RESET = +arg("reset_every", 0); // control arm: clear W every RESET steps
 const N = +arg("tanks", 16), STEPS = +arg("steps", 3000), WIN = +arg("window", 500), ARM = arg("arm", "self_write");
 const POP = JSON.parse(arg("pop", JSON.stringify({
@@ -28,10 +29,10 @@ const probeSp = Object.keys(SPECIES).filter((s) => !["rock", "pellet"].includes(
 function newLife(i, gen) {
   const tank = new Tank({ seed: 77 + i * 131 + gen * 7919, mortal: MORTAL });
   populate(tank, POP);
-  return { tank, W: brain.zeroW(), gen, age: 0, recent: [] };
+  return { tank, W: brain.zeroW(), gen, age: 0, recent: [], run: 0, lastAct: -1 };
 }
 
-const blank = () => ({ steps: 0, energy: 0, zeroE: 0, bucket: [[0, 0], [0, 0], [0, 0], [0, 0]], stuck: 0, contacts: {}, deaths: {}, ages: [], nearShark: 0, preyWitness: 0 });
+const blank = () => ({ wander: 0, runSum: 0, runs: 0, steps: 0, energy: 0, zeroE: 0, bucket: [[0, 0], [0, 0], [0, 0], [0, 0]], stuck: 0, contacts: {}, deaths: {}, ages: [], nearShark: 0, preyWitness: 0 });
 let win = blank();
 const report = [];
 const t0 = Date.now();
@@ -47,7 +48,15 @@ for (let step = 1; step <= STEPS; step++) {
     const L = lives[i], tank = L.tank;
     if (ARM === "self_write") L.W = out[i].W;
     if (RESET && step % RESET === 0) L.W = brain.zeroW();
-    tank.step(sampleAction(out[i].logits, rngs[i]));
+    const choice = chooseAction(out[i].logits, tank.currView, rngs[i], { wander: WANDER });
+    if (choice.wander) win.wander++;
+    if (choice.act === L.lastAct) L.run++;
+    else {
+      if (L.run) { win.runSum += L.run; win.runs++; }
+      L.run = 1;
+      L.lastAct = choice.act;
+    }
+    tank.step(choice.act);
     L.age++;
     win.steps++;
     const bk = win.bucket[Math.min(3, Math.floor(eBefore[i] / 25))];
@@ -84,6 +93,7 @@ for (let step = 1; step <= STEPS; step++) {
     const row = {
       step, perStep: +((Date.now() - t0) / step).toFixed(1),
       meanEnergy: +(win.energy / win.steps).toFixed(1), stuckFrac: +(win.stuck / win.steps).toFixed(3),
+      wanderFrac: +(win.wander / win.steps).toFixed(3), meanStraightRun: +(win.runSum / Math.max(1, win.runs)).toFixed(2),
       zeroEnergyFrac: +(win.zeroE / win.steps).toFixed(3),
       per1k: Object.fromEntries(Object.entries(win.contacts).sort().map(([k, v]) => [k, +((1000 * v) / win.steps).toFixed(1)])),
       deaths: win.deaths, nearSharkPer1k: +((1000 * win.nearShark) / win.steps).toFixed(1), preyEvents: win.preyWitness,

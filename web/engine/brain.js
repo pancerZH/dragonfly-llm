@@ -159,3 +159,26 @@ export function sampleAction(logits, rng, temp = 0.25) {
   }
   return 3;
 }
+
+const OPPOSITE = [2, 3, 0, 1];
+
+// True when the 9x9 view holds nothing but water, walls and the fish itself.
+export function emptyView(view) {
+  for (const k of view) if (k !== TOK.DOT && k !== TOK.WALL && k !== TOK.SELF) return false;
+  return true;
+}
+
+// The model's action, plus idle wandering: in an empty view every direction is worth the same to
+// the training teacher and only a tiny heading bonus breaks the tie, which the model learned as
+// "always straight on". There, with probability `wander`, the fish takes a random open
+// perpendicular turn instead. Whenever anything is in view the model decides alone.
+export function chooseAction(logits, view, rng, { temp = 0.25, wander = 0 } = {}) {
+  const act = sampleAction(logits, rng, temp);
+  if (!wander || !emptyView(view) || rng.next() >= wander) return { act, wander: false };
+  const turns = [0, 1, 2, 3].filter((d) => {
+    if (d === act || d === OPPOSITE[act]) return false;
+    const [dr, dc] = DELTAS[d];
+    return view[(HALF + dr) * VIEW + HALF + dc] === TOK.DOT;
+  });
+  return turns.length ? { act: rng.pick(turns), wander: true } : { act, wander: false };
+}

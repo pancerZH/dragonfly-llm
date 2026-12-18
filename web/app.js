@@ -1,7 +1,7 @@
 // Cyber tank: idle loop, economy, save/load, UI wiring.
 
 import * as ort from "./vendor/ort.min.mjs";
-import { Brain, sampleAction } from "./engine/brain.js";
+import { Brain, chooseAction } from "./engine/brain.js";
 import { Tank, populate, speciesKey, SPECIES_IDS, VIEW } from "./engine/world.js";
 import { SPECIES } from "./engine/species.js";
 import { Rng } from "./engine/rng.js";
@@ -32,6 +32,8 @@ const SHOP = [
   { sp: "shark", price: 400, cap: 1 },
 ];
 const FEEDER_PRICE = 300;
+const STARTER = { pellet: 6, krill: 5, lantern: 4, urchin: 2, puffer: 2 }; // also used by tools/soak.mjs --game
+const WANDER = 0.1; // see chooseAction: random turns only when the view is empty
 const MAX_PELLETS = 6;
 const BELIEF_TEXT = { like: "喜欢", fear: "害怕", neutral: "无所谓", unseen: "未接触" };
 
@@ -41,6 +43,7 @@ let st; // persistent game state besides the tank
 let speed = 1, paused = false, fishEye = false;
 let lastTick = performance.now(), tickDur = TICK_MS[1];
 let beliefQueue = [];
+let wandering = false;
 
 function newState() {
   return { coins: 30, gen: 1, age: 0, learned: {}, seen: {}, beliefs: {}, earned: 0, playMs: 0, savedAt: Date.now(), rate: 0, history: [] };
@@ -48,7 +51,7 @@ function newState() {
 
 function newTank(seed) {
   const t = new Tank({ seed, feeder: false });
-  populate(t, { pellet: 4, krill: 3, lantern: 3 });
+  populate(t, STARTER);
   return t;
 }
 
@@ -103,7 +106,9 @@ async function tick() {
   const it = { prevView: tank.prevView, prevAct: tank.prevAct, currView: tank.currView, fb: tank.lastFb, s: tank.stateValue(), W };
   const [out] = await brain.forward([it]);
   W = out.W;
-  tank.step(sampleAction(out.logits, rng));
+  const choice = chooseAction(out.logits, tank.currView, rng, { wander: WANDER });
+  wandering = choice.wander;
+  tank.step(choice.act);
   st.age++;
   for (const ev of tank.events) onEvent(ev);
   if (!tank.fish.alive) newLife(tank.fish.cause === "shark" ? "被鲨鱼吃掉了" : "离开了");
@@ -214,6 +219,8 @@ function updateHud() {
     $("history").innerHTML = hist || "<div>第一代小鱼还在长大</div>";
   }
   drawEye();
+  $("mode").textContent = wandering ? "闲逛：视野里空无一物，随机拐弯" : "模型决策";
+  $("mode").className = wandering ? "wander" : "";
   drawMemory();
   renderShop();
 }
