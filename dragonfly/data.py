@@ -47,7 +47,7 @@ from dragonfly.env import (
 
 MAP_SIZE = 15
 BELIEF_PRIOR = (0.5, 0.5)
-BELIEF_EMA_ALPHA = 0.65
+BELIEF_EMA_ALPHA = 0.45
 WITNESS_DANGER_DF = (0.0, 2.5)
 
 
@@ -434,7 +434,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
     # --- All initial map placement happens at t=0 (zero mid-view teleportation) ---
     if arch == "innate_conflict":
-        n_nov = 0 if rng.random() < 0.70 else int(rng.integers(1, 3))
+        n_nov = 0 if rng.random() < 0.85 else int(rng.integers(1, 3))
         slot_perm = rng.permutation(MAX_NOVEL)
         for i in range(n_nov):
             sym = NOVEL_BASE + int(slot_perm[i])
@@ -630,7 +630,10 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             _place_random(rng, grid, social_actor, 3, prot_init, near=(ar, ac), min_cheb=HALF + 1, max_cheb=7)
         if not v_entrances:
             _place_random(rng, grid, social_victim, 3, prot_init, near=(ar, ac), min_cheb=HALF + 2, max_cheb=7)
-        social_waypoints = g_entrances[:1] + v_entrances[:1] + g_entrances[1:2] + v_entrances[1:2]
+        if rng.random() < 0.55:
+            social_waypoints = v_entrances[:1] + g_entrances[:1] + v_entrances[1:2] + g_entrances[1:2]
+        else:
+            social_waypoints = g_entrances[:1] + v_entrances[:1] + g_entrances[1:2] + v_entrances[1:2]
 
     for sym in syms:
         belief[sym] = BELIEF_PRIOR
