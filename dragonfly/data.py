@@ -208,9 +208,7 @@ def _make_novel_role(rng: np.random.Generator, mode_override: str | None = None,
         solid = bool(rng.random() < 0.45)
         return {"mode": "det_poison", "gain": 0.0, "pain": p, "consume": False, "solid": solid, "flip": -1}
     if mode == "neutral":
-        solid = bool(rng.random() < 0.55)
-        consume = False if solid else bool(rng.random() < 0.5)
-        return {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": consume, "solid": solid, "flip": -1}
+        return {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": True, "flip": -1}
     if mode == "mix":
         p_good = float(rng.uniform(0.30, 0.70))
         g = float(rng.uniform(0.28, 0.45))
@@ -402,6 +400,8 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     social_actor = social_victim = -1
     social_waypoints: list[tuple[int, int]] = []
     social_wp_idx = 0
+    solid_waypoints: list[tuple[int, int]] = []
+    solid_wp_idx = 0
 
     # Continuous initial energy / state covering full [r=0.25 .. r=8] spectrum
     hold_neutral = False
@@ -468,9 +468,9 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
     elif arch == "novel_dynamics":
         u_sub = rng.random()
-        if u_sub < 0.30:
+        if u_sub < 0.40:
             nov_sub = "det"
-        elif u_sub < 0.65:
+        elif u_sub < 0.70:
             nov_sub = "mix"
         else:
             nov_sub = "rev"
@@ -489,22 +489,35 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             for sym in syms[1:]:
                 roles[sym] = _make_novel_role(rng, k_steps=k_steps)
         else:
-            is_solid_neu_ep = bool(rng.random() < 0.35)
-            if is_solid_neu_ep:
-                # Dedicated solid neutral obstacle episode (bump once -> impassable obstacle even when starving!)
-                roles[syms[0]] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": True, "flip": -1}
+            is_solid_contrast_ep = bool(rng.random() < 0.55)
+            if is_solid_contrast_ep:
+                # Dedicated impassable solid-obstacle routing episode (75% solid_neutral lanternfish, 25% solid_biter).
+                # Uses clean open arena + close `[entrance][sym][*]` guard barriers so starving (E=0) & full agents
+                # get high-density routing-around gradients that cleanly separate impassable obstacles from soft spikes `^`.
+                grid = np.full((MAP_SIZE, MAP_SIZE), ID_DOT, dtype=np.int16)
+                grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = ID_WALL
+                ar, ac = MAP_SIZE // 2, MAP_SIZE // 2
+                if rng.random() < 0.75:
+                    roles[syms[0]] = {
+                        "mode": "neutral", "gain": 0.0, "pain": 0.0,
+                        "consume": False, "solid": True, "flip": -1,
+                    }
+                else:
+                    roles[syms[0]] = {
+                        "mode": "det_poison", "gain": 0.0, "pain": float(rng.uniform(0.25, 0.50)),
+                        "consume": False, "solid": True, "flip": -1,
+                    }
                 for sym in syms[1:]:
                     roles[sym] = _make_novel_role(rng, k_steps=k_steps)
-                # Ensure rich hungry/starving coverage (s in [-0.75, -0.30]) so E=0 learns to route around solid_neutral!
                 u_sn = rng.random()
-                if u_sn < 0.35:
-                    state_val = float(rng.uniform(-0.75, -0.42))
+                if u_sn < 0.65:
+                    state_val = float(rng.uniform(-0.75, -0.38))
                     hold_neutral = False
-                    hold_starving = bool(rng.random() < 0.5)
-                elif u_sn < 0.60:
-                    state_val = float(rng.uniform(-0.42, -0.15))
-                    hold_neutral = False
+                    hold_starving = bool(rng.random() < 0.55)
                 elif u_sn < 0.80:
+                    state_val = float(rng.uniform(-0.38, -0.15))
+                    hold_neutral = False
+                elif u_sn < 0.90:
                     state_val = 0.0
                     hold_neutral = True
                 else:
@@ -523,29 +536,76 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             else:
                 for sym in syms:
                     roles[sym] = _make_novel_role(rng, k_steps=k_steps)
-            if rng.random() < 0.55:
+            if not is_solid_contrast_ep and rng.random() < 0.55:
                 long_gap_sym = primary_sym
                 if k_steps <= 20:
                     gap_len = int(rng.integers(6, 10))
                     gap_start = int(rng.integers(2, 5))
                 else:
                     gap_len = int(rng.integers(k_steps // 3, (2 * k_steps) // 3))
-                    gap_start = int(rng.integers(4, 12))
+                    gap_start = int(rng.integers(4, 10))
                 gap_end = min(k_steps - 4, gap_start + gap_len)
 
-        p_placed = _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
-        p_more = _place_random(rng, grid, primary_sym, int(rng.integers(6, 10)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
-        if roles[primary_sym]["mode"] == "neutral" and roles[primary_sym]["solid"]:
-            # Place `*` directly behind/adjacent to solid neutral obstacles (mirror of spike_guard) so
-            # starving agents explicitly learn to route AROUND solid obstacles rather than ramming through!
-            for pr, pc in (p_placed + p_more)[:6]:
-                _place_random(rng, grid, ID_STAR, 1, {(ar, ac)}, near=(pr, pc), min_cheb=1, max_cheb=1)
-        for sym in syms[1:]:
-            _place_random(rng, grid, sym, int(rng.integers(4, 7)), {(ar, ac)}, near=(ar, ac), min_cheb=1)
-        _place_random(rng, grid, ID_STAR, int(rng.integers(2, 5)), {(ar, ac)})
-        _place_random(rng, grid, ID_HAT, int(rng.integers(2, 5)), {(ar, ac)})
-        if rng.random() < 0.30:
-            _place_random(rng, grid, ID_PRED, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=3)
+        if roles[primary_sym]["solid"] and roles[primary_sym]["mode"] in ("neutral", "det_poison") and nov_sub == "det":
+            # 1) Place ONE isolated standalone `primary_sym` at dist 2 (NO `*` adjacent!) so the initial
+            #    approach (t=1, quiet=1) teaches zero-write in open water and the initial bump (t=2, quiet=0)
+            #    forces WriteHead to detect pure 2-frame bounce (`o_{t-1} == o_t`) with zero `*`-behind shortcut!
+            # 2) Place 3 `[entrance] [primary_sym] [*]` guard triples in the remaining 3 directions (dist 3..4)
+            #    so post-bump steps (t=3..K-1) deliver high-density starving E=0 routing gradients!
+            dirs_perm = list(rng.permutation(4))
+            d_iso = int(dirs_perm[0])
+            idr, idc = DELTAS[d_iso]
+            ir, ic = ar + 2 * idr, ac + 2 * idc
+            if 1 <= ir < MAP_SIZE - 1 and 1 <= ic < MAP_SIZE - 1 and int(grid[ir, ic]) == ID_DOT:
+                grid[ir, ic] = primary_sym
+            else:
+                _place_random(rng, grid, primary_sym, 1, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
+
+            placed_guards = 0
+            for di in dirs_perm[1:]:
+                dr, dc = DELTAS[int(di)]
+                er, ec = ar + 2 * dr, ac + 2 * dc
+                pr, pc = ar + 3 * dr, ac + 3 * dc
+                sr, sc = ar + 4 * dr, ac + 4 * dc
+                if (
+                    1 <= sr < MAP_SIZE - 1
+                    and 1 <= sc < MAP_SIZE - 1
+                    and int(grid[er, ec]) == ID_DOT
+                    and int(grid[pr, pc]) == ID_DOT
+                    and int(grid[sr, sc]) == ID_DOT
+                ):
+                    grid[pr, pc] = primary_sym
+                    grid[sr, sc] = ID_STAR
+                    solid_waypoints.append((er, ec))
+                    placed_guards += 1
+            if placed_guards < 2:
+                p_placed = _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=2, max_cheb=4)
+                for pr, pc in p_placed:
+                    for di in rng.permutation(4):
+                        dr, dc = DELTAS[int(di)]
+                        sr, sc = pr + dr, pc + dc
+                        er, ec = pr - dr, pc - dc
+                        if 1 <= sr < MAP_SIZE - 1 and 1 <= sc < MAP_SIZE - 1 and 1 <= er < MAP_SIZE - 1 and 1 <= ec < MAP_SIZE - 1:
+                            if int(grid[sr, sc]) == ID_DOT and int(grid[er, ec]) == ID_DOT and (sr, sc) != (ar, ac):
+                                grid[sr, sc] = ID_STAR
+                                solid_waypoints.append((er, ec))
+                                break
+        else:
+            _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
+            _place_random(rng, grid, primary_sym, int(rng.integers(5, 8)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
+        if solid_waypoints:
+            # Keep extra clutter strictly outside the initial approach/bump open-water window!
+            for sym in syms[1:]:
+                _place_random(rng, grid, sym, int(rng.integers(2, 4)), {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+            _place_random(rng, grid, ID_STAR, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+            _place_random(rng, grid, ID_HAT, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+        else:
+            for sym in syms[1:]:
+                _place_random(rng, grid, sym, int(rng.integers(4, 7)), {(ar, ac)}, near=(ar, ac), min_cheb=1)
+            _place_random(rng, grid, ID_STAR, int(rng.integers(2, 5)), {(ar, ac)})
+            _place_random(rng, grid, ID_HAT, int(rng.integers(2, 5)), {(ar, ac)})
+            if rng.random() < 0.30:
+                _place_random(rng, grid, ID_PRED, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=3)
 
     elif arch == "similarity_pair":
         alpha = float(rng.uniform(0.30, 0.70))
@@ -811,6 +871,25 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                         avoid_exec = avoid_exec | {long_gap_sym}
                     elif long_gap_sym is not None and t > gap_end and not bool((curr_view == long_gap_sym).any()):
                         a_exec = _step_toward(rng, grid, ar, ac, {long_gap_sym}, avoid_exec)
+                    elif solid_waypoints and touch_counts[primary_sym] > 0:
+                        # Patrol directly between close `[entrance] [primary_sym] [*]` contrast points
+                        # without consuming the guard `*` so every visit creates crisp solid-vs-soft gradients!
+                        if (ar, ac) == solid_waypoints[solid_wp_idx]:
+                            solid_wp_idx = (solid_wp_idx + 1) % len(solid_waypoints)
+                        tr, tc = solid_waypoints[solid_wp_idx]
+                        wp_avoid = avoid_exec | {ID_STAR, primary_sym}
+                        best_d = 10**9
+                        for di in rng.permutation(4):
+                            dr, dc = DELTAS[int(di)]
+                            nr, nc = ar + dr, ac + dc
+                            cell = int(grid[nr, nc])
+                            if cell == ID_WALL or cell in wp_avoid:
+                                continue
+                            dist = bfs_grid(grid, nr, nc, {ID_WALL} | wp_avoid)
+                            d_wp = int(dist[tr, tc])
+                            if 0 <= d_wp < best_d:
+                                best_d = d_wp
+                                a_exec = int(di)
                     else:
                         unseen = [s for s in syms if touch_counts[s] == 0]
                         if unseen and (t <= 6 or rng.random() < 0.50):
@@ -865,7 +944,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 if role["flip"] > 0 and t >= role["flip"]:
                     post_flip_touches += 1
                 record_self_contact(cell, fb_g, fb_p)
-                if role["solid"] and fb_g == 0.0 and fb_p == 0.0:
+                if role["solid"] and fb_g == 0.0:
                     known_solid.add(cell)
                 else:
                     known_solid.discard(cell)
@@ -921,12 +1000,11 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             elif (
                 arch == "novel_dynamics"
                 and primary_sym is not None
-                and roles[primary_sym]["mode"] == "neutral"
-                and roles[primary_sym]["solid"]
-                and primary_sym in known_solid
-                and rng.random() < 0.30
+                and touch_counts[primary_sym] > 0
+                and (roles[primary_sym]["mode"] == "neutral" or (roles[primary_sym]["solid"] and roles[primary_sym]["mode"] == "det_poison"))
+                and rng.random() < 0.35
             ):
-                # Sweep starving/hungry/full after bumping solid_neutral so E=0 routing stays rock-solid
+                # Sweep starving/hungry/full after contacting solid/soft obstacles so E=0 routing stays rock-solid
                 u_sw = rng.random()
                 if u_sw < 0.55:
                     state_val = float(rng.uniform(-0.70, -0.35))

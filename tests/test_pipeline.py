@@ -171,6 +171,20 @@ def test_soft_open_cruising_and_solid_neutral_routing():
     assert float(probs2[1]) == 0.0, "Must not step into known solid neutral obstacle"
     assert float(probs2[0] + probs2[2]) > 0.99, "Should route perpendicularly around solid neutral obstacle"
 
+    # Solid biter (both obs_net AND solid) blocking `*` at starving E=0 -> must STILL route around, not ram through!
+    sc3, leg3 = score_view(view2, {NOVEL_BASE: (0.0, 1.4)}, prev_act=0, state_val=-0.50, solid_codes={NOVEL_BASE})
+    probs3 = teacher_action_probs(sc3, leg3, prev_act=0)
+    assert float(probs3[1]) == 0.0, "Must not ram into impassable solid biter even at starving E=0"
+    assert float(probs3[0] + probs3[2]) > 0.99, "Should route around solid biter to reach `*`"
+
+    # Contrast: traversable spike `^` blocking `*` at starving E=0 (NOT solid) -> starving agent pushes through!
+    g4 = g.copy()
+    g4[7, 8] = ID_HAT
+    g4[7, 9] = ID_STAR
+    sc4, leg4 = score_view(crop_ego_view(g4, 7, 7), {}, prev_act=0, state_val=-0.50)
+    probs4 = teacher_action_probs(sc4, leg4, prev_act=0)
+    assert float(probs4[1]) > 0.99, "Traversable spike `^` should still be crossed when starving (r=4)"
+
 
 def test_eval_worlds_step_cleanly():
     for cls in (DirectNovelWorld, WolfFlipWorld, RiskForageWorld, SocialAvoidWorld):

@@ -1293,8 +1293,8 @@ def eval_long_horizon(
             _, Wv_1 = _run1(s1, (0.0, 0.0), 0.0, Wv, write=True)
             _, Wv_2 = _run1(s2, (0.0, 0.0), 0.0, Wv_1, write=True)
             u_ut = F.normalize(agent.base.tok_emb(torch.tensor([ut], device=device)).float(), dim=-1)[0]
-            dk0 = (u_ut @ (W0_2 - W0_1)[0]).detach()
-            dkv = (u_ut @ (Wv_2 - Wv_1)[0]).detach()
+            dk0 = (u_ut @ (W0_2 - W0)[0]).detach()
+            dkv = (u_ut @ (Wv_2 - Wv)[0]).detach()
             coss.append(float(F.cosine_similarity(dkv[None], dk0[None]).item()))
             pr_f, _ = _run1(s1, (0.0, 0.0), 0.40, Wv_2, write=False)
             pfwd_full.append(float(pr_f[1]))

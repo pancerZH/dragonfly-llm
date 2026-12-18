@@ -328,7 +328,9 @@ def score_view(
             if cell == ID_PRED:
                 pred_pen += LETHAL_STEP_PENALTY
 
-        if cell in obs_net:
+        if cell in solids:
+            forage = -SOLID_BLOCK_PENALTY + min(0.0, obs_net.get(cell, 0.0))
+        elif cell in obs_net:
             best_direct = 0.0
             for pr, pc, nv in pos_cells:
                 d = int(dist_wall[pr, pc])
@@ -337,8 +339,6 @@ def score_view(
                     if val > best_direct:
                         best_direct = val
             forage = obs_net[cell] + best_direct
-        elif cell in solids:
-            forage = -SOLID_BLOCK_PENALTY
         else:
             dist_safe = bfs_grid(view, nr, nc, blocked_safe)
             best_safe = 0.0
