@@ -222,7 +222,7 @@ def test_end_to_end_tiny_train_and_eval_smoke(tmp_path):
     assert res["max_ood_drift"] == 0.0
     assert "F1" in res and "tiger_snatch" in res["F1"] and "overall_flip" in res["F1"]
     assert "T_social_probe" in res
-    assert "T_long" in res and "idle_drift" in res["T_long"] and "solid_neutral" in res["T_long"]
+    assert "T_long" in res and "idle_drift" in res["T_long"] and "solid_neutral" in res["T_long"] and "high_norm_write" in res["T_long"]
     assert "self_write" in res and "T_social_world" in res["self_write"]
 
     agent, _ = DragonflyAgent.load_checkpoint(ckpt, device=ev_dev)

@@ -489,11 +489,28 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             for sym in syms[1:]:
                 roles[sym] = _make_novel_role(rng, k_steps=k_steps)
         else:
-            if rng.random() < 0.25:
-                # Dedicated solid neutral obstacle episode (bump once -> treat as impassable obstacle & route around)
+            is_solid_neu_ep = bool(rng.random() < 0.35)
+            if is_solid_neu_ep:
+                # Dedicated solid neutral obstacle episode (bump once -> impassable obstacle even when starving!)
                 roles[syms[0]] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": True, "flip": -1}
                 for sym in syms[1:]:
                     roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+                # Ensure rich hungry/starving coverage (s in [-0.75, -0.30]) so E=0 learns to route around solid_neutral!
+                u_sn = rng.random()
+                if u_sn < 0.35:
+                    state_val = float(rng.uniform(-0.75, -0.42))
+                    hold_neutral = False
+                    hold_starving = bool(rng.random() < 0.5)
+                elif u_sn < 0.60:
+                    state_val = float(rng.uniform(-0.42, -0.15))
+                    hold_neutral = False
+                elif u_sn < 0.80:
+                    state_val = 0.0
+                    hold_neutral = True
+                else:
+                    state_val = float(rng.uniform(0.15, 0.50))
+                    hold_neutral = False
+                energy = (state_val + 0.5) * 100.0
             elif n_nov >= 2 and rng.random() < 0.50:
                 if rng.random() < 0.5:
                     roles[syms[0]] = {"mode": "det_food", "gain": float(rng.uniform(0.14, 0.22)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
@@ -519,8 +536,9 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         p_placed = _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
         p_more = _place_random(rng, grid, primary_sym, int(rng.integers(6, 10)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
         if roles[primary_sym]["mode"] == "neutral" and roles[primary_sym]["solid"]:
-            # Place `*` right next to solid neutral obstacles so routing around them creates clean gradients
-            for pr, pc in (p_placed + p_more)[:4]:
+            # Place `*` directly behind/adjacent to solid neutral obstacles (mirror of spike_guard) so
+            # starving agents explicitly learn to route AROUND solid obstacles rather than ramming through!
+            for pr, pc in (p_placed + p_more)[:6]:
                 _place_random(rng, grid, ID_STAR, 1, {(ar, ac)}, near=(pr, pc), min_cheb=1, max_cheb=1)
         for sym in syms[1:]:
             _place_random(rng, grid, sym, int(rng.integers(4, 7)), {(ar, ac)}, near=(ar, ac), min_cheb=1)
@@ -899,6 +917,23 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 energy = (state_val + 0.5) * 100.0
             elif arch == "novel_dynamics" and nov_sub == "mix" and t >= (10 if k_steps <= 20 else max(18, k_steps // 2)) and rng.random() < 0.45:
                 state_val = float(rng.uniform(-0.60, -0.25)) if rng.random() < 0.5 else float(rng.uniform(0.15, 0.50))
+                energy = (state_val + 0.5) * 100.0
+            elif (
+                arch == "novel_dynamics"
+                and primary_sym is not None
+                and roles[primary_sym]["mode"] == "neutral"
+                and roles[primary_sym]["solid"]
+                and primary_sym in known_solid
+                and rng.random() < 0.30
+            ):
+                # Sweep starving/hungry/full after bumping solid_neutral so E=0 routing stays rock-solid
+                u_sw = rng.random()
+                if u_sw < 0.55:
+                    state_val = float(rng.uniform(-0.70, -0.35))
+                elif u_sw < 0.80:
+                    state_val = 0.0
+                else:
+                    state_val = float(rng.uniform(0.15, 0.50))
                 energy = (state_val + 0.5) * 100.0
 
             fb = (float(fb_g), float(fb_p))

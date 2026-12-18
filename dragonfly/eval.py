@@ -1215,17 +1215,24 @@ def eval_long_horizon(
     _, W_sn = _run1(encode_transition(crop_ego_view(g_n, 7, 6), 1, crop_ego_view(g_n, 7, 7)), (0.0, 0.0), 0.0, W_sn, write=True)
     _, W_sn = _run1(encode_transition(crop_ego_view(g_n, 7, 7), 1, crop_ego_view(g_n, 7, 7)), (0.0, 0.0), 0.0, W_sn, write=True)
     solid_neu = {}
-    for slbl, sv in (("s0", 0.0), ("E25", -0.25), ("E0", -0.50)):
-        pbump, proute = [], []
+    for slbl, sv in (("full", 0.40), ("s0", 0.0), ("E25", -0.25), ("E0", -0.50)):
+        pbump, pbump_fwd, proute = [], [], []
         for d in range(4):
-            # Direct bump probe (open floor, OOD_N at d)
+            # Direct bump probe (perpendicular prev_act)
             pseq = _make_probe_transition(OOD_N, d, (d + 1) % 4)
             pr, _ = _run1(pseq, (0.0, 0.0), sv, W_sn, write=False)
             pbump.append(float(pr[d]))
+            # Straight-on forward-heading bump probe (prev_act == d)
+            g_f = np.full((15, 15), ID_DOT, dtype=np.int16)
+            g_f[0, :] = g_f[-1, :] = g_f[:, 0] = g_f[:, -1] = ID_WALL
+            dr, dc = DELTAS[d]
+            g_f[7 + dr, 7 + dc] = OOD_N
+            fseq = encode_transition(crop_ego_view(g_f, 7 - dr, 7 - dc), d, crop_ego_view(g_f, 7, 7))
+            pr_f, _ = _run1(fseq, (0.0, 0.0), sv, W_sn, write=False)
+            pbump_fwd.append(float(pr_f[d]))
             # Route-around probe: OOD_N at d (dist 1), `*` right behind OOD_N at d (dist 2)
             g_r = np.full((15, 15), ID_DOT, dtype=np.int16)
             g_r[0, :] = g_r[-1, :] = g_r[:, 0] = g_r[:, -1] = ID_WALL
-            dr, dc = DELTAS[d]
             pa = (d + 1) % 4
             pdr, pdc = DELTAS[pa]
             g_r[7 + dr, 7 + dc] = OOD_N
@@ -1237,7 +1244,74 @@ def eval_long_horizon(
             proute.append(float(pred != d and pred != opp))
         solid_neu[slbl] = {
             "P_bump": round(float(np.mean(pbump)), 4),
+            "P_bump_fwd": round(float(np.mean(pbump_fwd)), 4),
             "route_around_star": round(float(np.mean(proute)), 4),
+        }
+
+    # 5. High-norm veteran W write stability (multi-species ||W|| ~ 2.3 & ~3.8 -> bump unseen solid_neutral)
+    # Catches WriteHead inversion caused by geometric crosstalk onto structural tokens in veteran lives.
+    high_norm_write = {}
+    W0 = agent.init_W(1, device)
+    for lbl, n_sp, n_roam in (("vet6_roam", 6, min(300, horizon)), ("vet16", 16, 0)):
+        Wv = W0.clone()
+        for i in range(n_sp):
+            tok = OOD_START + i
+            is_f = (i % 2 == 0)
+            gm = np.full((15, 15), ID_DOT, dtype=np.int16)
+            gm[0, :] = gm[-1, :] = gm[:, 0] = gm[:, -1] = ID_WALL
+            gm[7, 8] = tok
+            s1 = encode_transition(crop_ego_view(gm, 7, 6), 1, crop_ego_view(gm, 7, 7))
+            gm2 = gm.copy()
+            if is_f:
+                gm2[7, 8] = ID_DOT
+            s2 = encode_transition(crop_ego_view(gm, 7, 7), 1, crop_ego_view(gm2, 7, 8 if is_f else 7))
+            _, Wv = _run1(s1, (0.0, 0.0), 0.0, Wv, write=True)
+            _, Wv = _run1(s2, (0.35, 0.0) if is_f else (0.0, 0.35), 0.0, Wv, write=True)
+        if n_roam > 0:
+            gr = np.full((15, 15), ID_DOT, dtype=np.int16)
+            gr[0, :] = gr[-1, :] = gr[:, 0] = gr[:, -1] = ID_WALL
+            rr, cc = 7, 7
+            pvr = crop_ego_view(gr, rr, cc)
+            for _ in range(n_roam):
+                leg_r = [d for d, (dr, dc) in enumerate(DELTAS) if int(gr[rr + dr, cc + dc]) != ID_WALL]
+                act_r = int(leg_r[int(rng.integers(len(leg_r)))])
+                dr, dc = DELTAS[act_r]
+                rr, cc = rr + dr, cc + dc
+                cvr = crop_ego_view(gr, rr, cc)
+                _, Wv = _run1(encode_transition(pvr, act_r, cvr), (0.0, 0.0), 0.0, Wv, write=True)
+                pvr = cvr
+
+        coss, pfwd_full, proute_e0 = [], [], []
+        for ut in range(80, 88):
+            gm = np.full((15, 15), ID_DOT, dtype=np.int16)
+            gm[0, :] = gm[-1, :] = gm[:, 0] = gm[:, -1] = ID_WALL
+            gm[7, 8] = ut
+            s1 = encode_transition(crop_ego_view(gm, 7, 6), 1, crop_ego_view(gm, 7, 7))
+            s2 = encode_transition(crop_ego_view(gm, 7, 7), 1, crop_ego_view(gm, 7, 7))
+            _, W0_1 = _run1(s1, (0.0, 0.0), 0.0, W0, write=True)
+            _, W0_2 = _run1(s2, (0.0, 0.0), 0.0, W0_1, write=True)
+            _, Wv_1 = _run1(s1, (0.0, 0.0), 0.0, Wv, write=True)
+            _, Wv_2 = _run1(s2, (0.0, 0.0), 0.0, Wv_1, write=True)
+            u_ut = F.normalize(agent.base.tok_emb(torch.tensor([ut], device=device)).float(), dim=-1)[0]
+            dk0 = (u_ut @ (W0_2 - W0_1)[0]).detach()
+            dkv = (u_ut @ (Wv_2 - Wv_1)[0]).detach()
+            coss.append(float(F.cosine_similarity(dkv[None], dk0[None]).item()))
+            pr_f, _ = _run1(s1, (0.0, 0.0), 0.40, Wv_2, write=False)
+            pfwd_full.append(float(pr_f[1]))
+            # Route around `*` directly behind `ut` at E0
+            gm_r = gm.copy()
+            gm_r[7, 9] = ID_STAR
+            rseq = encode_transition(crop_ego_view(gm_r, 6, 7), 2, crop_ego_view(gm_r, 7, 7))
+            pr_r, _ = _run1(rseq, (0.0, 0.0), -0.50, Wv_2, write=False)
+            pred_r = int(np.argmax(pr_r))
+            proute_e0.append(float(pred_r in (0, 2)))
+        high_norm_write[lbl] = {
+            "W_norm": round(float(Wv[0].norm().item()), 4),
+            "cos_mean": round(float(np.mean(coss)), 4),
+            "cos_min": round(float(np.min(coss)), 4),
+            "P_fwd_full_mean": round(float(np.mean(pfwd_full)), 4),
+            "P_fwd_full_max": round(float(np.max(pfwd_full)), 4),
+            "route_around_E0": round(float(np.mean(proute_e0)), 4),
         }
 
     return {
@@ -1245,6 +1319,7 @@ def eval_long_horizon(
         "passerby_retention": passerby,
         "open_cruising": open_cruising,
         "solid_neutral": solid_neu,
+        "high_norm_write": high_norm_write,
     }
 
 
@@ -1351,7 +1426,8 @@ def run_full_eval(
             f"idle_W={tl['idle_drift'][h_key]['W_norm']} max_struct={tl['idle_drift'][h_key]['max_struct_norm']} "
             f"behind(E100/E50/E0)={tl['idle_drift'][h_key]['star_E100']['behind']}/{tl['idle_drift'][h_key]['star_E50']['behind']}/{tl['idle_drift'][h_key]['star_E0']['behind']} | "
             f"passerby(cos={tl['passerby_retention'][h_key]['cos_to_init']},P_E25={tl['passerby_retention'][h_key]['P_step_E25']}) | "
-            f"cruise={tl['open_cruising']['W0']} | solid_neu={tl['solid_neutral']['E0']}",
+            f"cruise={tl['open_cruising']['W0']} | solid_neu={tl['solid_neutral']['E0']} | "
+            f"vet6={tl['high_norm_write']['vet6_roam']} vet16={tl['high_norm_write']['vet16']}",
             flush=True,
         )
 

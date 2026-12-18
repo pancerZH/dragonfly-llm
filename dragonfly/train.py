@@ -40,9 +40,12 @@ def train_starter(args: argparse.Namespace) -> dict:
     chunk_k = int(getattr(args, "chunk_k", 16))
     chunk_k = min(chunk_k, args.k_steps)
     quiet_dw_cost = float(getattr(args, "quiet_dw_cost", 0.50))
+    bg_w_prob = float(getattr(args, "bg_w_prob", 0.50))
+    bg_w_max_norm = float(getattr(args, "bg_w_max_norm", 4.2))
     print(
         f"[dragonfly train] Joint TBPTT (k={args.concept_dim}, K={args.k_steps}, chunk={chunk_k}, steps={args.steps}, "
-        f"bs={args.batch_size}x{args.grad_accum}={eff_bs}, n_ep={args.n_episodes}, q_dw={quiet_dw_cost}, seed={args.seed}, dev={device})...",
+        f"bs={args.batch_size}x{args.grad_accum}={eff_bs}, n_ep={args.n_episodes}, q_dw={quiet_dw_cost}, "
+        f"bg_w={bg_w_prob}@{bg_w_max_norm}, seed={args.seed}, dev={device})...",
         flush=True,
     )
 
@@ -116,6 +119,36 @@ def train_starter(args: argparse.Namespace) -> dict:
             )
 
             W = agent.init_W(args.batch_size, device)
+            if bg_w_prob > 0.0:
+                # Populate veteran background memory on `bg_w_prob` of episodes (N=16 random concepts,
+                # ||W_bg||_F ~ U[1.0, bg_w_max_norm]) so L0-L1 & WriteHead stay invariant to natural
+                # O(sqrt(16/d)*||W||) geometric crosstalk on structural tokens in long multi-species lives.
+                with torch.no_grad():
+                    use_bg = torch.rand((args.batch_size,), device=device) < bg_w_prob
+                    if bool(use_bg.any()):
+                        nb = int(use_bg.sum().item())
+                        U_bg = F.normalize(torch.randn((nb, 16, cfg.d_model), device=device), dim=-1, eps=1e-6)
+                        # Mix unbiased & shared-mean concept vectors to cover both balanced and biased multi-species W
+                        V_raw = torch.randn((nb, 16, cfg.concept_dim), device=device)
+                        bias_dir = F.normalize(torch.randn((nb, 1, cfg.concept_dim), device=device), dim=-1, eps=1e-6)
+                        use_bias = (torch.rand((nb, 1, 1), device=device) < 0.5).float()
+                        V_bg = F.normalize(V_raw + use_bias * 1.2 * bias_dir, dim=-1, eps=1e-6)
+                        W_bg = torch.bmm(U_bg.transpose(1, 2), V_bg)
+                        norms = W_bg.pow(2).sum(dim=(1, 2), keepdim=True).add(1e-8).sqrt()
+                        target_n = 1.0 + torch.rand((nb, 1, 1), device=device) * max(0.1, bg_w_max_norm - 1.0)
+                        W_bg = W_bg * (target_n / norms)
+                        # On half of veteran episodes, add mild structural-subspace drift (0.05..0.35)
+                        # mimicking residual long-horizon accumulation across structural tokens + fb0
+                        add_str = torch.rand((nb,), device=device) < 0.5
+                        if bool(add_str.any()):
+                            ns = int(add_str.sum().item())
+                            fix_u = F.normalize(agent.base.tok_emb.weight[:15].detach().float(), dim=-1, eps=1e-6)
+                            coef = torch.randn((ns, 15, cfg.concept_dim), device=device)
+                            W_str = torch.einsum("td,ntk->ndk", fix_u, coef)
+                            s_norm = W_str.pow(2).sum(dim=(1, 2), keepdim=True).add(1e-8).sqrt()
+                            s_tgt = 0.05 + torch.rand((ns, 1, 1), device=device) * 0.30
+                            W_bg[add_str] = W_bg[add_str] + W_str * (s_tgt / s_norm)
+                        W[use_bg] = W_bg
             need_diag = (args.write_cost > 0.0) or (quiet_dw_cost > 0.0)
 
             for ci in range(n_chunks):
@@ -254,6 +287,8 @@ def train_starter(args: argparse.Namespace) -> dict:
         "batch_size": eff_bs,
         "write_cost": args.write_cost,
         "quiet_dw_cost": quiet_dw_cost,
+        "bg_w_prob": bg_w_prob,
+        "bg_w_max_norm": bg_w_max_norm,
         "seed": args.seed,
         "base_params": agent.base.num_params(),
         "write_head_params": sum(p.numel() for p in agent.write_head.parameters()),
@@ -286,6 +321,8 @@ def main() -> None:
     p.add_argument("--n_layer", type=int, default=4)
     p.add_argument("--write_cost", type=float, default=0.015)
     p.add_argument("--quiet_dw_cost", type=float, default=0.50)
+    p.add_argument("--bg_w_prob", type=float, default=0.50)
+    p.add_argument("--bg_w_max_norm", type=float, default=4.2)
     p.add_argument("--write_cost_delay", type=int, default=800)
     p.add_argument("--write_cost_ramp", type=int, default=600)
     p.add_argument("--anchor_innate_w0", action="store_true", default=False)
