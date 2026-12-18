@@ -8,3 +8,6 @@ ckpt/
 runs/
 data/
 .DS_Store
+web/node_modules/
+web/model/
+web/vendor/
