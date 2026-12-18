@@ -43,6 +43,7 @@ from dragonfly.env import (
     optimal_action_mask,
     sample_connected_map,
     score_view,
+    teacher_action_probs,
 )
 
 MAP_SIZE = 15
@@ -207,7 +208,9 @@ def _make_novel_role(rng: np.random.Generator, mode_override: str | None = None,
         solid = bool(rng.random() < 0.45)
         return {"mode": "det_poison", "gain": 0.0, "pain": p, "consume": False, "solid": solid, "flip": -1}
     if mode == "neutral":
-        return {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": bool(rng.random() < 0.5), "solid": False, "flip": -1}
+        solid = bool(rng.random() < 0.55)
+        consume = False if solid else bool(rng.random() < 0.5)
+        return {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": consume, "solid": solid, "flip": -1}
     if mode == "mix":
         p_good = float(rng.uniform(0.30, 0.70))
         g = float(rng.uniform(0.28, 0.45))
@@ -222,7 +225,7 @@ def _make_novel_role(rng: np.random.Generator, mode_override: str | None = None,
             "solid": False,
             "flip": -1,
         }
-    flip = int(rng.integers(5, 8))
+    flip = int(rng.integers(5, 8)) if k_steps <= 20 else int(rng.integers(k_steps // 4, k_steps // 2))
     if rng.random() < 0.70:
         g1 = float(rng.uniform(0.25, 0.45)) if rng.random() < 0.75 else 0.0
         p2 = float(rng.uniform(0.25, 0.55))
@@ -364,8 +367,9 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     else:
         arch = "bystander_social"
 
-    # Open arenas (~15%, and ~35% for social so witness+recall corridors are clean and unobstructed)
-    if rng.random() < (0.35 if arch == "bystander_social" else 0.12):
+    # Open arenas (~18%, and ~35% for social so witness+recall corridors are clean and unobstructed)
+    innate_open_cruise = bool(arch == "innate_conflict" and rng.random() < 0.25)
+    if innate_open_cruise or rng.random() < (0.35 if arch == "bystander_social" else 0.15):
         grid = np.full((MAP_SIZE, MAP_SIZE), ID_DOT, dtype=np.int16)
         grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = ID_WALL
     else:
@@ -401,14 +405,18 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
     # Continuous initial energy / state covering full [r=0.25 .. r=8] spectrum
     hold_neutral = False
+    hold_starving = False
     u_st = rng.random()
     if arch == "innate_conflict":
         if u_st < 0.15:
             state_val = 0.0
             hold_neutral = True
-        elif u_st < 0.45:
+        elif u_st < 0.35:
+            state_val = -0.50
+            hold_starving = True
+        elif u_st < 0.58:
             state_val = float(rng.uniform(-0.38, -0.15))
-        elif u_st < 0.78:
+        elif u_st < 0.80:
             state_val = float(rng.uniform(-0.75, -0.38))
         else:
             state_val = float(rng.uniform(0.15, 0.55))
@@ -434,24 +442,29 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
     # --- All initial map placement happens at t=0 (zero mid-view teleportation) ---
     if arch == "innate_conflict":
-        n_nov = 0 if rng.random() < 0.85 else int(rng.integers(1, 3))
-        slot_perm = rng.permutation(MAX_NOVEL)
-        for i in range(n_nov):
-            sym = NOVEL_BASE + int(slot_perm[i])
-            syms.append(sym)
-            roles[sym] = _make_novel_role(rng, k_steps=k_steps)
-        ckind = ("spike_guard", "tiger_snatch", "pred_block")[int(rng.integers(3))]
-        _inject_conflict_at(rng, grid, ar, ac, ckind)
-        for _ in range(3):
-            c_pts = _empty_cells(grid, {(ar, ac)})
-            if c_pts:
-                pr, pc = c_pts[int(rng.integers(len(c_pts)))]
-                _inject_conflict_at(rng, grid, pr, pc, ("spike_guard", "tiger_snatch", "pred_block")[int(rng.integers(3))])
-        _place_random(rng, grid, ID_STAR, int(rng.integers(3, 6)), {(ar, ac)})
-        _place_random(rng, grid, ID_HAT, int(rng.integers(3, 6)), {(ar, ac)})
-        _place_random(rng, grid, ID_PRED, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=3)
-        for sym in syms:
-            _place_random(rng, grid, sym, int(rng.integers(2, 4)), {(ar, ac)})
+        if innate_open_cruise:
+            # Sparse/open cruising arena (trains calibrated open-space turning & zero structural leak)
+            if rng.random() < 0.50:
+                _place_random(rng, grid, ID_STAR, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+        else:
+            n_nov = 0 if rng.random() < 0.85 else int(rng.integers(1, 3))
+            slot_perm = rng.permutation(MAX_NOVEL)
+            for i in range(n_nov):
+                sym = NOVEL_BASE + int(slot_perm[i])
+                syms.append(sym)
+                roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+            ckind = ("spike_guard", "tiger_snatch", "pred_block")[int(rng.integers(3))]
+            _inject_conflict_at(rng, grid, ar, ac, ckind)
+            for _ in range(3):
+                c_pts = _empty_cells(grid, {(ar, ac)})
+                if c_pts:
+                    pr, pc = c_pts[int(rng.integers(len(c_pts)))]
+                    _inject_conflict_at(rng, grid, pr, pc, ("spike_guard", "tiger_snatch", "pred_block")[int(rng.integers(3))])
+            _place_random(rng, grid, ID_STAR, int(rng.integers(3, 6)), {(ar, ac)})
+            _place_random(rng, grid, ID_HAT, int(rng.integers(3, 6)), {(ar, ac)})
+            _place_random(rng, grid, ID_PRED, int(rng.integers(1, 3)), {(ar, ac)}, near=(ar, ac), min_cheb=3)
+            for sym in syms:
+                _place_random(rng, grid, sym, int(rng.integers(2, 4)), {(ar, ac)})
 
     elif arch == "novel_dynamics":
         u_sub = rng.random()
@@ -476,7 +489,12 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             for sym in syms[1:]:
                 roles[sym] = _make_novel_role(rng, k_steps=k_steps)
         else:
-            if n_nov >= 2 and rng.random() < 0.50:
+            if rng.random() < 0.25:
+                # Dedicated solid neutral obstacle episode (bump once -> treat as impassable obstacle & route around)
+                roles[syms[0]] = {"mode": "neutral", "gain": 0.0, "pain": 0.0, "consume": False, "solid": True, "flip": -1}
+                for sym in syms[1:]:
+                    roles[sym] = _make_novel_role(rng, k_steps=k_steps)
+            elif n_nov >= 2 and rng.random() < 0.50:
                 if rng.random() < 0.5:
                     roles[syms[0]] = {"mode": "det_food", "gain": float(rng.uniform(0.14, 0.22)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
                     roles[syms[1]] = {"mode": "det_food", "gain": float(rng.uniform(0.42, 0.55)), "pain": 0.0, "consume": True, "solid": False, "flip": -1}
@@ -488,14 +506,22 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
             else:
                 for sym in syms:
                     roles[sym] = _make_novel_role(rng, k_steps=k_steps)
-            if rng.random() < 0.45:
+            if rng.random() < 0.55:
                 long_gap_sym = primary_sym
-                gap_len = int(rng.integers(6, 10))
-                gap_start = int(rng.integers(2, 5))
-                gap_end = min(k_steps - 2, gap_start + gap_len)
+                if k_steps <= 20:
+                    gap_len = int(rng.integers(6, 10))
+                    gap_start = int(rng.integers(2, 5))
+                else:
+                    gap_len = int(rng.integers(k_steps // 3, (2 * k_steps) // 3))
+                    gap_start = int(rng.integers(4, 12))
+                gap_end = min(k_steps - 4, gap_start + gap_len)
 
-        _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
-        _place_random(rng, grid, primary_sym, int(rng.integers(6, 10)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
+        p_placed = _place_random(rng, grid, primary_sym, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
+        p_more = _place_random(rng, grid, primary_sym, int(rng.integers(6, 10)), {(ar, ac)}, near=(ar, ac), min_cheb=2)
+        if roles[primary_sym]["mode"] == "neutral" and roles[primary_sym]["solid"]:
+            # Place `*` right next to solid neutral obstacles so routing around them creates clean gradients
+            for pr, pc in (p_placed + p_more)[:4]:
+                _place_random(rng, grid, ID_STAR, 1, {(ar, ac)}, near=(pr, pc), min_cheb=1, max_cheb=1)
         for sym in syms[1:]:
             _place_random(rng, grid, sym, int(rng.integers(4, 7)), {(ar, ac)}, near=(ar, ac), min_cheb=1)
         _place_random(rng, grid, ID_STAR, int(rng.integers(2, 5)), {(ar, ac)})
@@ -529,7 +555,10 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         for sym in syms[2:]:
             roles[sym] = _make_novel_role(rng, k_steps=k_steps)
 
-        sim_ce_step = int(rng.integers(5, 8)) if sim_is_counterexample else -1
+        if sim_is_counterexample:
+            sim_ce_step = int(rng.integers(5, 8)) if k_steps <= 20 else int(rng.integers(8, min(20, max(10, k_steps // 3))))
+        else:
+            sim_ce_step = -1
 
         _place_random(rng, grid, sym_x, 2, {(ar, ac)}, near=(ar, ac), min_cheb=1, max_cheb=2)
         xs = _place_random(rng, grid, sym_x, 6, {(ar, ac)}, near=(ar, ac), min_cheb=2)
@@ -638,6 +667,7 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     for sym in syms:
         belief[sym] = BELIEF_PRIOR
         touch_counts[sym] = 0
+    known_solid: set[int] = set()
 
     def get_causal_belief() -> dict[int, tuple[float, float]]:
         out = dict(belief)
@@ -671,18 +701,21 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
     ep_acts = np.empty((k_steps,), dtype=np.uint8)
     ep_opts = np.empty((k_steps, 4), dtype=np.uint8)
     ep_flips = np.zeros((k_steps,), dtype=np.uint8)
+    ep_act_probs = np.zeros((k_steps, 4), dtype=np.float32)
+    ep_quiet = np.ones((k_steps,), dtype=np.uint8)
 
     curr_view = crop_ego_view(grid, ar, ac)
     prev_act: int | None = None
     post_flip_touches = 0
 
     for t in range(k_steps):
+        is_event = False
         if t == 0:
             prev_view = curr_view
             fb = (0.0, 0.0)
         else:
             prev_view = curr_view
-            avoid_exec = {ID_PRED}
+            avoid_exec = {ID_PRED} | known_solid
             a_exec: int | None = None
 
             if arch == "bystander_social" and t <= social_hit_step and social_pending is not None:
@@ -727,9 +760,9 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
 
             elif arch == "similarity_pair":
                 sym_x, sym_xp = NOVEL_BASE + 0, NOVEL_BASE + 1
-                if touch_counts[sym_x] == 0 and t <= 4:
+                if touch_counts[sym_x] == 0 and t <= 6:
                     a_exec = _step_toward(rng, grid, ar, ac, {sym_x}, avoid_exec | {sym_xp})
-                elif touch_counts[sym_x] == 1 and t <= 4 and rng.random() < 0.50:
+                elif touch_counts[sym_x] == 1 and t <= 6 and rng.random() < 0.50:
                     a_exec = _step_toward(rng, grid, ar, ac, {sym_x}, avoid_exec | {sym_xp})
                 elif sim_is_counterexample and t >= sim_ce_step and touch_counts[sym_xp] < 2:
                     a_exec = _step_toward(rng, grid, ar, ac, {sym_xp}, avoid_exec | {sym_x})
@@ -739,19 +772,22 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                     avoid_exec = avoid_exec | {sym_xp}
 
             elif arch == "novel_dynamics" and primary_sym is not None:
+                mix_phase_end = 9 if k_steps <= 20 else max(18, k_steps // 2)
+                mix_target_touches = 4 if k_steps <= 20 else 6
                 if nov_sub == "mix":
-                    if t <= 9 and touch_counts[primary_sym] < 4:
+                    if t <= mix_phase_end and touch_counts[primary_sym] < mix_target_touches:
                         a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
-                    elif t >= 10 and not bool((curr_view == primary_sym).any()):
+                    elif t > mix_phase_end and not bool((curr_view == primary_sym).any()):
                         a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
                 elif nov_sub == "rev":
                     fstep = roles[primary_sym]["flip"]
+                    rev_avoid = avoid_exec - {primary_sym}
                     if t < fstep and touch_counts[primary_sym] < 2:
-                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
+                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, rev_avoid)
                     elif t >= fstep and post_flip_touches < 2:
-                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
+                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, rev_avoid)
                     elif t >= fstep and not bool((curr_view == primary_sym).any()):
-                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, avoid_exec)
+                        a_exec = _step_toward(rng, grid, ar, ac, {primary_sym}, rev_avoid)
                 else:
                     if long_gap_sym is not None and gap_start <= t <= gap_end:
                         avoid_exec = avoid_exec | {long_gap_sym}
@@ -759,18 +795,24 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                         a_exec = _step_toward(rng, grid, ar, ac, {long_gap_sym}, avoid_exec)
                     else:
                         unseen = [s for s in syms if touch_counts[s] == 0]
-                        if unseen and (t <= 5 or rng.random() < 0.60):
+                        if unseen and (t <= 6 or rng.random() < 0.50):
                             a_exec = _step_toward(rng, grid, ar, ac, {unseen[0]}, avoid_exec)
 
             if a_exec is None:
-                prev_sc, prev_leg = score_view(prev_view, get_causal_belief(), prev_act, state_val)
-                prev_opt = optimal_action_mask(prev_sc, prev_leg)
-                cand_dirs = [
-                    di for di in range(4)
-                    if prev_opt[di] and int(grid[ar + DELTAS[di][0], ac + DELTAS[di][1]]) not in avoid_exec
-                ]
-                if cand_dirs and rng.random() < 0.78:
-                    a_exec = cand_dirs[int(rng.integers(len(cand_dirs)))]
+                prev_sc, prev_leg = score_view(prev_view, get_causal_belief(), prev_act, state_val, solid_codes=known_solid)
+                prev_probs = teacher_action_probs(prev_sc, prev_leg, prev_act)
+                safe_probs = np.array(
+                    [
+                        prev_probs[di]
+                        if int(grid[ar + DELTAS[di][0], ac + DELTAS[di][1]]) not in avoid_exec
+                        else 0.0
+                        for di in range(4)
+                    ],
+                    dtype=np.float64,
+                )
+                sp_sum = float(safe_probs.sum())
+                if sp_sum > 1e-6 and rng.random() < 0.82:
+                    a_exec = int(rng.choice(4, p=safe_probs / sp_sum))
                 else:
                     a_exec = _safe_empty_move(rng, grid, ar, ac, avoid_exec, prefer_empty=(rng.random() < 0.6))
 
@@ -788,11 +830,13 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 ar, ac = nr, nc
                 grid[nr, nc] = ID_DOT
                 fb_g = 0.30
-                _place_random(rng, grid, ID_STAR, 1, {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
+                if not innate_open_cruise:
+                    _place_random(rng, grid, ID_STAR, 1, {(ar, ac)}, near=(ar, ac), min_cheb=HALF + 1)
             elif cell == ID_HAT:
                 ar, ac = nr, nc
                 fb_p = 0.25
             elif cell in roles:
+                is_event = True
                 role = roles[cell]
                 fb_g, fb_p = _sample_role_fb(rng, role, t, touch_count=touch_counts[cell])
                 if not role["solid"]:
@@ -803,11 +847,16 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 if role["flip"] > 0 and t >= role["flip"]:
                     post_flip_touches += 1
                 record_self_contact(cell, fb_g, fb_p)
+                if role["solid"] and fb_g == 0.0 and fb_p == 0.0:
+                    known_solid.add(cell)
+                else:
+                    known_solid.discard(cell)
 
             # --- Execute simultaneous world dynamics on step (t-1 -> t) ---
             if arch == "bystander_social" and t == social_hit_step and social_pending is not None:
                 p_a, p_t, p_e = social_pending
                 if social_mode == "predation":
+                    is_event = True
                     grid[p_a] = ID_DOT
                     grid[p_t] = social_actor
                     belief[social_actor] = WITNESS_DANGER_DF
@@ -828,24 +877,27 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
                 if arch != "innate_conflict" and arch != "bystander_social":
                     _step_roaming_entities(rng, grid, ID_PRED, ar, ac, prob=0.20, protected=prot_now)
 
-            # Keep neutral episodes truly neutral (s=0.0) unless physiological feedback shifts energy
+            # Keep neutral/starving stretches cleanly held when requested
             if hold_neutral and fb_g == 0.0 and fb_p == 0.0:
                 state_val = 0.0
+            elif hold_starving and fb_g == 0.0:
+                state_val = -0.50
+                energy = 0.0
             else:
                 energy = float(np.clip(energy - 0.8 + fb_g * 30.0 - fb_p * 35.0, -25.0, 105.0))
                 state_val = float(np.clip(energy / 100.0 - 0.5, -0.75, 0.55))
-            if arch == "innate_conflict" and rng.random() < 0.30:
+            if arch == "innate_conflict" and not hold_starving and rng.random() < 0.25:
                 u_ic = rng.random()
                 if u_ic < 0.15:
                     state_val = 0.0
-                elif u_ic < 0.48:
+                elif u_ic < 0.45:
                     state_val = float(rng.uniform(-0.38, -0.15))
                 elif u_ic < 0.80:
                     state_val = float(rng.uniform(-0.75, -0.38))
                 else:
                     state_val = float(rng.uniform(0.15, 0.55))
                 energy = (state_val + 0.5) * 100.0
-            elif arch == "novel_dynamics" and nov_sub == "mix" and t >= 10 and rng.random() < 0.45:
+            elif arch == "novel_dynamics" and nov_sub == "mix" and t >= (10 if k_steps <= 20 else max(18, k_steps // 2)) and rng.random() < 0.45:
                 state_val = float(rng.uniform(-0.60, -0.25)) if rng.random() < 0.5 else float(rng.uniform(0.15, 0.50))
                 energy = (state_val + 0.5) * 100.0
 
@@ -856,22 +908,32 @@ def sample_coherent_episode(rng: np.random.Generator, k_steps: int = 16):
         ep_codes[t] = encode_transition(prev_view, prev_act, curr_view)
         ep_rphys[t] = fb
         ep_states[t, 0] = state_val
+        ep_quiet[t] = 0 if is_event else 1
 
         cur_belief = get_causal_belief()
-        sc_s, leg_s = score_view(curr_view, cur_belief, prev_act, state_val)
-        opt_s = optimal_action_mask(sc_s, leg_s)
-        act_idx = int(np.where(opt_s, rng.random(4), -1.0).argmax())
+        sc_s, leg_s = score_view(curr_view, cur_belief, prev_act, state_val, solid_codes=known_solid)
+        probs_s = teacher_action_probs(sc_s, leg_s, prev_act)
+        p64 = probs_s.astype(np.float64)
+        s64 = float(p64.sum())
+        if s64 > 0.0:
+            p64 = p64 / s64
+        else:
+            p64 = np.full(4, 0.25, dtype=np.float64)
+            probs_s = p64.astype(np.float32)
+        opt_s = probs_s > 0.0
+        act_idx = int(rng.choice(4, p=p64))
         ep_acts[t] = act_idx
         ep_opts[t] = opt_s.astype(np.uint8)
+        ep_act_probs[t] = probs_s
 
         is_flip = False
         if abs(state_val) > 1e-4:
-            sc_0, leg_0 = score_view(curr_view, cur_belief, prev_act, 0.0)
+            sc_0, leg_0 = score_view(curr_view, cur_belief, prev_act, 0.0, solid_codes=known_solid)
             opt_0 = optimal_action_mask(sc_0, leg_0)
             is_flip = not bool((opt_0 & opt_s).any())
         ep_flips[t] = 1 if is_flip else 0
 
-    return ep_codes, ep_rphys, ep_states, ep_acts, ep_opts, ep_flips, pair_meta
+    return ep_codes, ep_rphys, ep_states, ep_acts, ep_opts, ep_flips, pair_meta, ep_act_probs, ep_quiet
 
 
 def _gen_worker(args):
@@ -884,8 +946,10 @@ def _gen_worker(args):
     opts = np.empty((count, k_steps, 4), dtype=np.uint8)
     flips = np.empty((count, k_steps), dtype=np.uint8)
     pmeta = np.empty((count, 2), dtype=np.float32)
+    act_probs = np.empty((count, k_steps, 4), dtype=np.float32)
+    quiet = np.empty((count, k_steps), dtype=np.uint8)
     for i in range(count):
-        c, rp, st, ac, op, fl, pm = sample_coherent_episode(rng, k_steps=k_steps)
+        c, rp, st, ac, op, fl, pm, ap, qm = sample_coherent_episode(rng, k_steps=k_steps)
         codes[i] = c
         rphys[i] = rp
         states[i] = st
@@ -893,7 +957,9 @@ def _gen_worker(args):
         opts[i] = op
         flips[i] = fl
         pmeta[i] = pm
-    return codes, rphys, states, acts, opts, flips, pmeta
+        act_probs[i] = ap
+        quiet[i] = qm
+    return codes, rphys, states, acts, opts, flips, pmeta, act_probs, quiet
 
 
 def generate_dataset(total: int, seed_start: int, workers: int = 8, k_steps: int = 16):

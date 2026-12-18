@@ -82,6 +82,7 @@ H_PERP = 0.003
 LETHAL_BASE_WEIGHT = 3.0
 LETHAL_HUNGER_EXP = -0.60
 LETHAL_STEP_PENALTY = 20.0
+SOLID_BLOCK_PENALTY = 5.0
 
 DEFAULT_GAMMA = 0.70
 
@@ -267,17 +268,21 @@ def score_view(
     state_val: float,
     *,
     gamma: float = DEFAULT_GAMMA,
+    solid_codes: set[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Unified multi-entity soft-obstacle dual-drive teacher score for `(N, E, S, W)`.
 
     - Innate `* = (1.0, 0.0)`, `^ = (0.0, 1.0)`.
     - Predator `P` follows Option B (tiger-snatch): `d=0` (`cell == P`) has unsuppressible
       `-20.0` penalty; `d >= 1` proximity deterrence scales as `predator_prox_weight(r) * gamma**d`.
+    - Known solid neutral obstacles (`solid_codes`) block BFS paths like walls and incur
+      `SOLID_BLOCK_PENALTY` if stepped into, without inducing proximity flight.
     - Heading inertia applies only when `prev_act is not None`.
     """
     r = state_to_ratio(state_val)
     an, bn = ratio_to_an_bn(r)
     w_pred = predator_prox_weight(r)
+    solids = set(solid_codes) if solid_codes else set()
 
     eff_df: dict[int, tuple[float, float]] = {ID_STAR: (1.0, 0.0), ID_HAT: (0.0, 1.0)}
     eff_df.update(entity_df)
@@ -291,8 +296,8 @@ def score_view(
         elif net > 1e-5:
             pos_net[int(code)] = net
 
-    blocked_safe = {ID_WALL} | set(obs_net.keys())
-    blocked_wall = {ID_WALL}
+    blocked_safe = {ID_WALL} | set(obs_net.keys()) | solids
+    blocked_wall = {ID_WALL} | solids
     pos_cells: list[tuple[int, int, float]] = []
     pred_cells: list[tuple[int, int]] = []
     for rr in range(VIEW_SIZE):
@@ -332,6 +337,8 @@ def score_view(
                     if val > best_direct:
                         best_direct = val
             forage = obs_net[cell] + best_direct
+        elif cell in solids:
+            forage = -SOLID_BLOCK_PENALTY
         else:
             dist_safe = bfs_grid(view, nr, nc, blocked_safe)
             best_safe = 0.0
@@ -354,6 +361,63 @@ def score_view(
         scores[di] = forage - pred_pen + hb
 
     return scores, legal
+
+
+def teacher_action_probs(
+    scores: np.ndarray,
+    legal: np.ndarray,
+    prev_act: int | None,
+    *,
+    straight_prob: float = 0.88,
+    tol: float = 1e-4,
+) -> np.ndarray:
+    """Convert teacher scores to calibrated action probabilities.
+
+    - Non-tied decisions remain exact 1-hot targets.
+    - Open-water / tied decisions with forward+side options use a smooth persistent random walk
+      (`straight_prob` forward, `1 - straight_prob` split equally across tied perpendicular turns,
+      0 U-turn) so agents explore naturally without deterministic straight-only lock-in.
+    """
+    probs = np.zeros(4, dtype=np.float32)
+    if not bool(legal.any()):
+        return probs
+
+    opp = None if prev_act is None else OPPOSITE_IDX[int(prev_act)]
+    base = scores.astype(np.float64).copy()
+    if prev_act is not None:
+        for di in range(4):
+            if not legal[di]:
+                continue
+            if di == int(prev_act):
+                base[di] -= H_FWD
+            elif di != opp:
+                base[di] -= H_PERP
+
+    max_base = float(base[legal].max())
+    tied = legal & (base >= max_base - tol)
+    tied_dirs = [di for di in range(4) if bool(tied[di])]
+    if len(tied_dirs) == 1:
+        probs[tied_dirs[0]] = 1.0
+        return probs
+
+    if prev_act is not None and bool(tied[int(prev_act)]):
+        perps = [di for di in tied_dirs if di != int(prev_act) and di != opp]
+        if perps:
+            probs[int(prev_act)] = float(straight_prob)
+            side_p = (1.0 - float(straight_prob)) / float(len(perps))
+            for di in perps:
+                probs[di] = float(side_p)
+            return probs
+        probs[int(prev_act)] = 1.0
+        return probs
+
+    cands = [di for di in tied_dirs if di != opp] if opp is not None else tied_dirs
+    if not cands:
+        cands = tied_dirs
+    w = 1.0 / float(len(cands))
+    for di in cands:
+        probs[di] = float(w)
+    return probs
 
 
 def optimal_action_mask(scores: np.ndarray, legal: np.ndarray, tol: float = 1e-6) -> np.ndarray:

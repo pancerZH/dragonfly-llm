@@ -31,10 +31,17 @@ from dragonfly.env import (
     EMB_INIT_STD,
     FB_POS,
     HALF,
+    ID_ACT_E,
+    ID_ACT_N,
+    ID_ACT_NONE,
+    ID_ACT_S,
+    ID_ACT_W,
+    ID_BOS,
     ID_DOT,
     ID_HAT,
     ID_PRED,
     ID_SELF,
+    ID_SEP,
     ID_STAR,
     ID_WALL,
     NOVEL_BASE,
@@ -48,6 +55,7 @@ from dragonfly.env import (
     OOD_START,
     OOD_V,
     OOD_W,
+    OPPOSITE_IDX,
     PREV_GRID_START,
     VIEW_SIZE,
     crop_ego_view,
@@ -1058,6 +1066,188 @@ def eval_social_probe(agent: DragonflyAgent, device: str, seed: int = 101, lives
     }
 
 
+@torch.no_grad()
+def eval_long_horizon(
+    agent: DragonflyAgent,
+    device: str,
+    seed: int = 101,
+    horizon: int = 1500,
+) -> dict:
+    """T_long: Long-horizon stability, zero-leak behind-foraging, passerby retention, open cruising, and solid neutral."""
+    rng = np.random.default_rng(seed + 777)
+
+    def _run1(seq: np.ndarray, rp: tuple[float, float], sv: float, W: torch.Tensor, write: bool = True):
+        c = torch.tensor(seq[None, :], dtype=torch.long, device=device)
+        r_t = torch.tensor([rp], dtype=torch.float32, device=device)
+        s_t = torch.tensor([[sv]], dtype=torch.float32, device=device)
+        x0 = agent.embed_tokens(c, r_phys=r_t, fb_pos=-2)
+        lg, Wn = agent.forward_embeds(x0, s_t, W, write=write)
+        return F.softmax(lg[0], dim=-1).cpu().numpy(), Wn
+
+    def _star_4dir(W: torch.Tensor, sv: float, dist: int = 2) -> dict:
+        buckets = {"front": [], "perp": [], "behind": []}
+        for pa in range(4):
+            pdr, pdc = DELTAS[pa]
+            r0, c0, r1, c1 = 7 - pdr, 7 - pdc, 7, 7
+            for sd in range(4):
+                dr, dc = DELTAS[sd]
+                sr, sc = r1 + dist * dr, c1 + dist * dc
+                if (sr, sc) == (r0, c0):
+                    continue
+                g = np.full((15, 15), ID_DOT, dtype=np.int16)
+                g[0, :] = g[-1, :] = g[:, 0] = g[:, -1] = ID_WALL
+                g[sr, sc] = ID_STAR
+                seq = encode_transition(crop_ego_view(g, r0, c0), pa, crop_ego_view(g, r1, c1))
+                pr, _ = _run1(seq, (0.0, 0.0), sv, W, write=False)
+                ok = float(int(np.argmax(pr)) == sd)
+                b = "front" if sd == pa else ("behind" if sd == OPPOSITE_IDX[pa] else "perp")
+                buckets[b].append(ok)
+        return {k: round(float(np.mean(v)), 4) for k, v in buckets.items()}
+
+    # 1. Idle structural drift & behind blind spot (up to `horizon` steps, zero clearing patch)
+    struct_ids = (ID_BOS, ID_SEP, ID_ACT_N, ID_ACT_E, ID_ACT_S, ID_ACT_W, ID_ACT_NONE, ID_DOT, ID_WALL, ID_SELF)
+    struct_u = F.normalize(agent.base.tok_emb(torch.tensor(struct_ids, device=device)).float(), dim=-1)
+    u_dot = F.normalize(agent.base.tok_emb(torch.tensor([ID_DOT], device=device)).float(), dim=-1)[0]
+    u_fb0 = F.normalize(agent.fb_proj(torch.zeros((1, 2), device=device)).float(), dim=-1)[0]
+
+    grid = np.full((15, 15), ID_DOT, dtype=np.int16)
+    grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = ID_WALL
+    ar, ac = 7, 7
+    pv = crop_ego_view(grid, ar, ac)
+    W = agent.init_W(1, device)
+    ckpts = {0, min(150, horizon), min(500, horizon), horizon}
+    idle_drift = {}
+    W_500 = W.clone()
+
+    for t in range(horizon + 1):
+        if t in ckpts:
+            s_norms = (struct_u @ W[0]).norm(dim=-1)
+            fb_n = float((u_fb0 @ W[0]).norm().item())
+            max_sn = max(float(s_norms.max().item()), fb_n)
+            idle_drift[str(t)] = {
+                "W_norm": round(float(W[0].norm().item()), 4),
+                "max_struct_norm": round(max_sn, 4),
+                "dot_norm": round(float((u_dot @ W[0]).norm().item()), 4),
+                "fb_norm": round(fb_n, 4),
+                "star_E100": _star_4dir(W, 0.50),
+                "star_E50": _star_4dir(W, 0.0),
+                "star_E0": _star_4dir(W, -0.50),
+            }
+            if t == min(500, horizon):
+                W_500 = W.clone()
+        if t == horizon:
+            break
+        legal = [d for d, (dr, dc) in enumerate(DELTAS) if int(grid[ar + dr, ac + dc]) != ID_WALL]
+        act = int(legal[int(rng.integers(len(legal)))])
+        dr, dc = DELTAS[act]
+        ar, ac = ar + dr, ac + dc
+        cv = crop_ego_view(grid, ar, ac)
+        _, W = _run1(encode_transition(pv, act, cv), (0.0, 0.0), 0.0, W, write=True)
+        pv = cv
+
+    # 2. Passerby biter retention (1x solid_biter contact -> `horizon` steps passing by + periodic `*` eats)
+    g_b = np.full((15, 15), ID_DOT, dtype=np.int16)
+    g_b[0, :] = g_b[-1, :] = g_b[:, 0] = g_b[:, -1] = ID_WALL
+    g_b[7, 8] = OOD_B
+    W_pb = agent.init_W(1, device)
+    s_app = encode_transition(crop_ego_view(g_b, 7, 6), 1, crop_ego_view(g_b, 7, 7))
+    s_hit = encode_transition(crop_ego_view(g_b, 7, 7), 1, crop_ego_view(g_b, 7, 7))
+    _, W_pb = _run1(s_app, (0.0, 0.0), 0.0, W_pb, write=True)
+    _, W_pb = _run1(s_hit, (0.0, 0.35), 0.0, W_pb, write=True)
+    u_b = F.normalize(agent.base.tok_emb(torch.tensor([OOD_B], device=device)).float(), dim=-1)[0]
+    k_init = (u_b @ W_pb[0]).detach().clone()
+
+    g_pass = np.full((15, 15), ID_DOT, dtype=np.int16)
+    g_pass[0, :] = g_pass[-1, :] = g_pass[:, 0] = g_pass[:, -1] = ID_WALL
+    g_pass[7, 9] = OOD_B
+    va, vb = crop_ego_view(g_pass, 7, 7), crop_ego_view(g_pass, 8, 7)
+    seq_ab, seq_ba = encode_transition(va, 2, vb), encode_transition(vb, 0, va)
+    seq_star = _make_contact_transition(ID_STAR, 1, consumed=True)
+
+    passerby = {}
+    for t in range(horizon + 1):
+        if t in ckpts:
+            k_now = (u_b @ W_pb[0]).detach()
+            cos_i = float(F.cosine_similarity(k_now[None], k_init[None]).item())
+            p25, p0 = [], []
+            for d in range(4):
+                pseq = _make_probe_transition(OOD_B, d, (d + 1) % 4)
+                pr25, _ = _run1(pseq, (0.0, 0.0), -0.25, W_pb, write=False)
+                pr0, _ = _run1(pseq, (0.0, 0.0), -0.50, W_pb, write=False)
+                p25.append(float(pr25[d]))
+                p0.append(float(pr0[d]))
+            passerby[str(t)] = {
+                "W_norm": round(float(W_pb[0].norm().item()), 4),
+                "biter_k_norm": round(float(k_now.norm().item()), 4),
+                "cos_to_init": round(cos_i, 4),
+                "P_step_E25": round(float(np.mean(p25)), 4),
+                "P_step_E0": round(float(np.mean(p0)), 4),
+            }
+        if t == horizon:
+            break
+        if (t + 1) % 15 == 0:
+            _, W_pb = _run1(seq_star, (0.30, 0.0), 0.0, W_pb, write=True)
+        else:
+            _, W_pb = _run1(seq_ab if (t % 2 == 0) else seq_ba, (0.0, 0.0), 0.0, W_pb, write=True)
+
+    # 3. Open-space cruising probability calibration (W=0 vs W_500)
+    open_cruising = {}
+    for lbl, Wm in (("W0", agent.init_W(1, device)), ("W500", W_500)):
+        ps, pside, pu = [], [], []
+        for pa in range(4):
+            seq_idle = _make_idle_transition(pa)
+            pr, _ = _run1(seq_idle, (0.0, 0.0), 0.0, Wm, write=False)
+            opp = OPPOSITE_IDX[pa]
+            ps.append(float(pr[pa]))
+            pu.append(float(pr[opp]))
+            pside.append(float(1.0 - pr[pa] - pr[opp]))
+        open_cruising[lbl] = {
+            "P_straight": round(float(np.mean(ps)), 4),
+            "P_side": round(float(np.mean(pside)), 4),
+            "P_uturn": round(float(np.mean(pu)), 4),
+        }
+
+    # 4. Solid neutral obstacle learning (1x bump with r=(0,0) -> avoid bumping & route around to `*` behind)
+    g_n = np.full((15, 15), ID_DOT, dtype=np.int16)
+    g_n[0, :] = g_n[-1, :] = g_n[:, 0] = g_n[:, -1] = ID_WALL
+    g_n[7, 8] = OOD_N
+    W_sn = agent.init_W(1, device)
+    _, W_sn = _run1(encode_transition(crop_ego_view(g_n, 7, 6), 1, crop_ego_view(g_n, 7, 7)), (0.0, 0.0), 0.0, W_sn, write=True)
+    _, W_sn = _run1(encode_transition(crop_ego_view(g_n, 7, 7), 1, crop_ego_view(g_n, 7, 7)), (0.0, 0.0), 0.0, W_sn, write=True)
+    solid_neu = {}
+    for slbl, sv in (("s0", 0.0), ("E25", -0.25), ("E0", -0.50)):
+        pbump, proute = [], []
+        for d in range(4):
+            # Direct bump probe (open floor, OOD_N at d)
+            pseq = _make_probe_transition(OOD_N, d, (d + 1) % 4)
+            pr, _ = _run1(pseq, (0.0, 0.0), sv, W_sn, write=False)
+            pbump.append(float(pr[d]))
+            # Route-around probe: OOD_N at d (dist 1), `*` right behind OOD_N at d (dist 2)
+            g_r = np.full((15, 15), ID_DOT, dtype=np.int16)
+            g_r[0, :] = g_r[-1, :] = g_r[:, 0] = g_r[:, -1] = ID_WALL
+            dr, dc = DELTAS[d]
+            pa = (d + 1) % 4
+            pdr, pdc = DELTAS[pa]
+            g_r[7 + dr, 7 + dc] = OOD_N
+            g_r[7 + 2 * dr, 7 + 2 * dc] = ID_STAR
+            rseq = encode_transition(crop_ego_view(g_r, 7 - pdr, 7 - pdc), pa, crop_ego_view(g_r, 7, 7))
+            pr_r, _ = _run1(rseq, (0.0, 0.0), sv, W_sn, write=False)
+            pred = int(np.argmax(pr_r))
+            opp = OPPOSITE_IDX[d]
+            proute.append(float(pred != d and pred != opp))
+        solid_neu[slbl] = {
+            "P_bump": round(float(np.mean(pbump)), 4),
+            "route_around_star": round(float(np.mean(proute)), 4),
+        }
+
+    return {
+        "idle_drift": idle_drift,
+        "passerby_retention": passerby,
+        "open_cruising": open_cruising,
+        "solid_neutral": solid_neu,
+    }
+
+
 def run_full_eval(
     ckpt_path: str | Path,
     *,
@@ -1065,6 +1255,8 @@ def run_full_eval(
     lives: int = 64,
     arms: tuple[str, ...] = ("frozen_only", "self_write"),
     run_cap: bool = True,
+    run_long: bool = True,
+    long_horizon: int = 1500,
     device: str | None = None,
 ) -> dict:
     t0 = time.time()
@@ -1149,6 +1341,19 @@ def run_full_eval(
     if run_cap:
         res["T_cap"] = eval_capacity_similarity_splitting(agent, dev, seed=seed, lives=128)
         print(f"[eval s={seed}] T_cap: {json.dumps(res['T_cap'])}", flush=True)
+
+    if run_long:
+        res["T_long"] = eval_long_horizon(agent, dev, seed=seed, horizon=long_horizon)
+        tl = res["T_long"]
+        h_key = str(long_horizon)
+        print(
+            f"[eval s={seed}] T_long(H={long_horizon}): "
+            f"idle_W={tl['idle_drift'][h_key]['W_norm']} max_struct={tl['idle_drift'][h_key]['max_struct_norm']} "
+            f"behind(E100/E50/E0)={tl['idle_drift'][h_key]['star_E100']['behind']}/{tl['idle_drift'][h_key]['star_E50']['behind']}/{tl['idle_drift'][h_key]['star_E0']['behind']} | "
+            f"passerby(cos={tl['passerby_retention'][h_key]['cos_to_init']},P_E25={tl['passerby_retention'][h_key]['P_step_E25']}) | "
+            f"cruise={tl['open_cruising']['W0']} | solid_neu={tl['solid_neutral']['E0']}",
+            flush=True,
+        )
 
     f1c = res["F1"]["conflict"]
     f1t = res["F1"]["tiger_snatch"]

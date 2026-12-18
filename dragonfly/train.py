@@ -37,16 +37,19 @@ def train_starter(args: argparse.Namespace) -> dict:
     np.random.seed(args.seed)
 
     eff_bs = args.batch_size * args.grad_accum
+    chunk_k = int(getattr(args, "chunk_k", 16))
+    chunk_k = min(chunk_k, args.k_steps)
+    quiet_dw_cost = float(getattr(args, "quiet_dw_cost", 0.50))
     print(
-        f"[dragonfly train] Joint BPTT (k={args.concept_dim}, K={args.k_steps}, steps={args.steps}, "
-        f"bs={args.batch_size}x{args.grad_accum}={eff_bs}, n_ep={args.n_episodes}, seed={args.seed}, dev={device})...",
+        f"[dragonfly train] Joint TBPTT (k={args.concept_dim}, K={args.k_steps}, chunk={chunk_k}, steps={args.steps}, "
+        f"bs={args.batch_size}x{args.grad_accum}={eff_bs}, n_ep={args.n_episodes}, q_dw={quiet_dw_cost}, seed={args.seed}, dev={device})...",
         flush=True,
     )
 
-    tr_codes, tr_rphys, tr_states, tr_acts, _, _, tr_pmeta = generate_dataset(
+    tr_codes, tr_rphys, tr_states, tr_acts, _, _, tr_pmeta, tr_act_probs, tr_quiet = generate_dataset(
         args.n_episodes, 100_000 + args.seed * 7_000_000, workers=args.workers, k_steps=args.k_steps
     )
-    dv_codes, dv_rphys, dv_states, _, dv_opts, dv_flips, dv_pmeta = generate_dataset(
+    dv_codes, dv_rphys, dv_states, _, dv_opts, dv_flips, dv_pmeta, _, _ = generate_dataset(
         args.dev_episodes, 90_000_000, workers=args.workers, k_steps=args.k_steps
     )
     print(
@@ -92,51 +95,70 @@ def train_starter(args: argparse.Namespace) -> dict:
         w_cost = metabolic_write_weight(
             st, target_cost=args.write_cost, delay=args.write_cost_delay, ramp=args.write_cost_ramp
         )
+        q_cost = metabolic_write_weight(
+            st, target_cost=quiet_dw_cost, delay=args.write_cost_delay, ramp=args.write_cost_ramp
+        )
         ce_log = 0.0
         g_log = 0.0
+        qdw_log = 0.0
+        n_chunks = (args.k_steps + chunk_k - 1) // chunk_k
 
         for _ac in range(args.grad_accum):
             bi = rng.integers(0, N_ep, size=args.batch_size)
             b_codes = torch.from_numpy(tr_codes[bi].astype(np.int64)).to(device)
             b_rphys = torch.from_numpy(tr_rphys[bi]).to(device)
             b_states = torch.from_numpy(tr_states[bi]).to(device)
-            b_acts = torch.from_numpy(tr_acts[bi].astype(np.int64)).to(device)
+            b_act_probs = torch.from_numpy(tr_act_probs[bi]).to(device)
+            b_quiet = torch.from_numpy(tr_quiet[bi]).to(device)
             b_pmeta = torch.from_numpy(tr_pmeta[bi]).to(device)
             b_vecs = sample_batch_novel_vecs(
                 args.batch_size, MAX_NOVEL, cfg.d_model, device, pair_meta=b_pmeta
             )
 
             W = agent.init_W(args.batch_size, device)
-            loss_ce = torch.tensor(0.0, device=device)
-            g_sum = torch.tensor(0.0, device=device)
-            need_diag = args.write_cost > 0.0
-            # On episodes containing ZERO novel tokens (pure innate), keep W=0 (write=False) when enabled so
-            # the base stays cleanly calibrated at W=0 across all t=0..K-1 and never dumps a `.` bias at t=0.
-            has_novel_ep = (b_codes >= NOVEL_BASE).any(dim=(1, 2))  # (B,)
-            with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
-                for t in range(args.k_steps):
-                    x0 = agent.embed_tokens(
-                        b_codes[:, t, :],
-                        r_phys=b_rphys[:, t, :],
-                        fb_pos=-2,
-                        novel_vecs=b_vecs,
-                        novel_base=NOVEL_BASE,
-                    )
-                    if need_diag:
-                        lg, W_next, diag = agent.forward_embeds(x0, b_states[:, t, :], W, write=True, return_diag=True)
-                        g_sum = g_sum + diag["g_raw_sum"]
-                    else:
-                        lg, W_next = agent.forward_embeds(x0, b_states[:, t, :], W, write=True)
-                    if args.anchor_innate_w0 and not bool(has_novel_ep.all()):
-                        W = torch.where(has_novel_ep[:, None, None], W_next, W)
-                    else:
-                        W = W_next
-                    loss_ce = loss_ce + F.cross_entropy(lg, b_acts[:, t])
+            need_diag = (args.write_cost > 0.0) or (quiet_dw_cost > 0.0)
 
-            micro_loss = (loss_ce + w_cost * g_sum) / float(args.k_steps * args.grad_accum)
-            micro_loss.backward()
-            ce_log += float(loss_ce.item()) / float(args.k_steps * args.grad_accum)
-            g_log += float(g_sum.item()) / float(args.k_steps * args.grad_accum)
+            for ci in range(n_chunks):
+                t_start = ci * chunk_k
+                t_end = min(args.k_steps, t_start + chunk_k)
+                loss_ce = torch.tensor(0.0, device=device)
+                g_sum = torch.tensor(0.0, device=device)
+                q_loss = torch.tensor(0.0, device=device)
+                q_dw_chunk = 0.0
+
+                with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+                    for t in range(t_start, t_end):
+                        x0 = agent.embed_tokens(
+                            b_codes[:, t, :],
+                            r_phys=b_rphys[:, t, :],
+                            fb_pos=-2,
+                            novel_vecs=b_vecs,
+                            novel_base=NOVEL_BASE,
+                        )
+                        if need_diag:
+                            lg, W_next, diag = agent.forward_embeds(x0, b_states[:, t, :], W, write=True, return_diag=True)
+                            g_sum = g_sum + diag["g_raw_sum"]
+                            q_mask = b_quiet[:, t].float()
+                            q_cnt = q_mask.sum()
+                            if float(q_cnt.item()) > 0.5:
+                                dw_frob = diag["dW"].float().pow(2).sum(dim=(1, 2)).add(1e-8).sqrt()
+                                g_per = diag["g"].float().sum(dim=1)
+                                q_dw_mean = (q_mask * dw_frob).sum() / q_cnt
+                                q_g_mean = (q_mask * g_per).sum() / q_cnt
+                                q_loss = q_loss + q_dw_mean + 0.15 * q_g_mean
+                                q_dw_chunk += float(q_dw_mean.detach().item())
+                        else:
+                            lg, W_next = agent.forward_embeds(x0, b_states[:, t, :], W, write=True)
+                        W = W_next
+                        logp = F.log_softmax(lg, dim=-1)
+                        loss_ce = loss_ce - (b_act_probs[:, t] * logp).sum(dim=-1).mean()
+
+                micro_loss = (loss_ce + w_cost * g_sum + q_cost * q_loss) / float(args.k_steps * args.grad_accum)
+                micro_loss.backward()
+                W = W.detach()
+                ce_log += float(loss_ce.item()) / float(args.k_steps * args.grad_accum)
+                g_log += float(g_sum.item()) / float(args.k_steps * args.grad_accum)
+                qdw_log += q_dw_chunk / float(args.k_steps * args.grad_accum)
 
         torch.nn.utils.clip_grad_norm_(agent.parameters(), 1.0)
 
@@ -193,11 +215,13 @@ def train_starter(args: argparse.Namespace) -> dict:
                 "step": st + 1,
                 "ce": round(ce_log, 4),
                 "g_raw_sum": round(g_log, 3),
+                "q_dw": round(qdw_log, 4),
                 "w_cost": round(w_cost, 5),
                 "dev_all": round(dev_all_opt, 4),
                 "dev_recall": round(dev_recall_opt, 4),
                 "dev_flip": round(dev_flip_opt, 4),
                 "eff_empty": wb_s["empty_."]["eff_norm"],
+                "eff_walk": wb_s["bystander_walk"]["eff_norm"],
                 "g_food": wb_s["ood_food"]["g_target"],
                 "g_pain": wb_s["ood_pain"]["g_target"],
                 "g_bys_G": wb_s["bystander_pred"]["g_target"],
@@ -207,9 +231,9 @@ def train_starter(args: argparse.Namespace) -> dict:
             }
             history.append(rec)
             print(
-                f"  [step {st + 1:4d}/{args.steps}] ce={ce_log:.4f} g_sum={g_log:.3f} "
+                f"  [step {st + 1:4d}/{args.steps}] ce={ce_log:.4f} g_sum={g_log:.3f} q_dw={qdw_log:.4f} "
                 f"all={dev_all_opt:.4f} rec={dev_recall_opt:.4f} flip={dev_flip_opt:.4f} "
-                f"eff(.)={rec['eff_empty']} g(f/p/G/V)={rec['g_food']}/{rec['g_pain']}/{rec['g_bys_G']}/{rec['g_bys_V']} "
+                f"eff(./walk)={rec['eff_empty']}/{rec['eff_walk']} g(f/p/G/V)={rec['g_food']}/{rec['g_pain']}/{rec['g_bys_G']}/{rec['g_bys_V']} "
                 f"eff(G/V)={rec['eff_bys_G']}/{rec['eff_bys_V']}",
                 flush=True,
             )
@@ -225,9 +249,11 @@ def train_starter(args: argparse.Namespace) -> dict:
         "concept_dim": cfg.concept_dim,
         "key_mode": cfg.key_mode,
         "k_steps": args.k_steps,
+        "chunk_k": chunk_k,
         "steps": args.steps,
         "batch_size": eff_bs,
         "write_cost": args.write_cost,
+        "quiet_dw_cost": quiet_dw_cost,
         "seed": args.seed,
         "base_params": agent.base.num_params(),
         "write_head_params": sum(p.numel() for p in agent.write_head.parameters()),
@@ -259,11 +285,13 @@ def main() -> None:
     p.add_argument("--key_mode", choices=("x0", "l1_proj"), default="x0")
     p.add_argument("--n_layer", type=int, default=4)
     p.add_argument("--write_cost", type=float, default=0.015)
+    p.add_argument("--quiet_dw_cost", type=float, default=0.50)
     p.add_argument("--write_cost_delay", type=int, default=800)
     p.add_argument("--write_cost_ramp", type=int, default=600)
-    p.add_argument("--anchor_innate_w0", action="store_true", default=True)
-    p.add_argument("--k_steps", type=int, default=16)
-    p.add_argument("--n_episodes", type=int, default=60_000)
+    p.add_argument("--anchor_innate_w0", action="store_true", default=False)
+    p.add_argument("--k_steps", type=int, default=64)
+    p.add_argument("--chunk_k", type=int, default=16)
+    p.add_argument("--n_episodes", type=int, default=24_000)
     p.add_argument("--dev_episodes", type=int, default=1024)
     p.add_argument("--steps", type=int, default=6000)
     p.add_argument("--warmup_steps", type=int, default=200)
