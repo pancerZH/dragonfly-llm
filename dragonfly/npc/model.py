@@ -25,7 +25,7 @@ import torch.nn.functional as F
 @dataclass
 class NPCConfig:
     model_name: str = "Qwen/Qwen3-0.6B-Base"
-    split_layer: int = 8
+    split_layer: int = 10
     concept_dim: int = 8
     state_dim: int = 1
     state_channels: int = 2

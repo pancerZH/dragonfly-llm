@@ -90,7 +90,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3-0.6B-Base")
     ap.add_argument("--world", default="data", help="dragonfly.npc.<world>: data (v0) or village (v1)")
-    ap.add_argument("--split_layer", type=int, default=8)
+    ap.add_argument("--split_layer", type=int, default=10)
     ap.add_argument("--concept_dim", type=int, default=8)
     ap.add_argument("--state_channels", type=int, default=4)
     ap.add_argument("--k_steps", type=int, default=16)

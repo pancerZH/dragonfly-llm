@@ -9,6 +9,8 @@ V5 each drive moves only its own choice: endpoints >= 0.9 / <= 0.1; off-axis |dp
 V6 drive x memory: cheat/violent trade declined even at hunger +1 (>= 0.9);
    kind trade follows hunger (>= 0.9 both ends); known people unaffected by fear (spread <= 0.03)
 V7 W = 0, s = 0: bit-identical to the plain LM
+V8 language kept (report): mean next-token KL(plain LM || NPC) on held-out sentences, every position,
+   with 6 villagers in memory and each drive at +-1
 Baseline: the frozen LM with the whole life as text in context.
 """
 
@@ -121,6 +123,30 @@ def icl(agent, enc, step_lists, bs=32):
     return summarize(run(agent, enc, [[q] for q in qs], write=False)[0])
 
 
+@torch.no_grad()
+def lm_kl_report(agent, enc, rng, cap_lists):
+    import torch.nn.functional as F
+
+    texts = V.NEUTRAL["test"] + V.DISTRACT["test"] + [t.split(". You")[0] + "." for t in V.MEET["test"]]
+    names = [m for m in TEST_NAMES]
+    sents = [" " + t.format(n=rng.choice(names)) for t in texts] * 4
+    lives = pad([sl[:6] for sl in cap_lists[:len(sents)]] * (len(sents) // max(1, len(cap_lists)) + 1))[:len(sents)]
+    _, Wmem = run_lives(agent, enc, lives)
+    out = {}
+    for label, s in [("W_only", (0.0, 0.0, 0.0))] + [(f"{'HFA'[a]}={v:+.0f}", tuple(v if i == a else 0.0 for i in range(3)))
+                                                     for a in range(3) for v in (-1.0, 1.0)]:
+        steps = [V.Step(t, "distract", s) for t in sents]
+        b = enc.batch(steps)
+        _, _, _, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wmem, write=False,
+                                return_hidden=True)
+        h_ref = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"]).last_hidden_state
+        ref = F.log_softmax(agent.lm.lm_head(h_ref).float(), -1)
+        mod = F.log_softmax(agent.lm.lm_head(h).float(), -1)
+        kl = (ref.exp() * (ref - mod)).sum(-1)
+        out[label] = round(float((kl * b["mask"]).sum() / b["mask"].sum()), 4)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
@@ -181,6 +207,7 @@ def main():
         h = h[torch.arange(len(steps), device="cuda"), b["last_idx"]]
         ref = torch.einsum("bd,bcd->bc", h.float(), agent.lm.get_output_embeddings().weight[b["cand_ids"]].float())
     res["V7_identity_max_abs"] = float((lg - ref).abs().max())
+    res["V8_lm_kl"] = lm_kl_report(agent, enc, rng, sets["V3_cap6"])
     if args.icl:
         res["ICL"] = {k: icl(agent, enc, v) for k, v in sets.items()}
     print(json.dumps(res, indent=1))
