@@ -14,6 +14,7 @@ export class Renderer {
     this.g = canvas.getContext("2d");
     this.effects = [];
     this.vis = new Map(); // entity id or "fish" -> tween state, see place()
+    this.thoughts = []; // queued thought bubbles {sp, mark}, shown one at a time
     this.bubbles = [];
     this.facing = 1;
     this.setTank(tank);
@@ -48,6 +49,43 @@ export class Renderer {
     v.x = lerp(v.sx, c, a);
     v.seen = this.frameNo;
     return v;
+  }
+
+  // Show a thought bubble over the fish: a creature's icon and a mark (heart, danger or alert).
+  think(sp, mark) {
+    if (!this.thoughts.some((t) => t.sp === sp && t.mark === mark)) this.thoughts.push({ sp, mark });
+  }
+
+  drawThought(fx, fy, now) {
+    const t = this.thoughts[0];
+    if (!t) return;
+    t.t0 ??= now;
+    const life = 2400, k = (now - t.t0) / life;
+    if (k >= 1) {
+      this.thoughts.shift();
+      return;
+    }
+    const g = this.g, W = this.cv.width;
+    const bw = 30, bh = 18;
+    const s = Math.min(1, 0.6 + k * 8); // pop in
+    const bx = Math.round(Math.min(W - bw - 1, Math.max(1, fx + 8 - bw / 2))), by = Math.round(Math.max(1, fy - bh - 5));
+    g.save();
+    g.globalAlpha = k > 0.85 ? (1 - k) / 0.15 : 1;
+    g.translate(bx + bw / 2, by + bh);
+    g.scale(s, s);
+    g.translate(-bw / 2, -bh);
+    g.fillStyle = "#e8f6ff";
+    g.strokeStyle = PALETTE.k;
+    g.fillRect(1, 0, bw - 2, bh);
+    g.fillRect(0, 1, bw, bh - 2);
+    g.fillRect(bw / 2 - 2, bh, 4, 2); // tail
+    g.fillRect(bw / 2 - 1, bh + 2, 2, 2);
+    const icon = spriteCanvas(t.sp);
+    const sc = 14 / Math.max(icon.width, icon.height);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(icon, 2, 2 + (14 - icon.height * sc) / 2, icon.width * sc, icon.height * sc);
+    g.drawImage(spriteCanvas(t.mark), 18, 4 + (t.mark === "alert" && Math.floor(now / 200) % 2 ? -1 : 0));
+    g.restore();
   }
 
   addEffect(e) {
@@ -150,6 +188,7 @@ export class Renderer {
     for (const b of this.bubbles) g.fillRect(Math.round(b.x + Math.sin(b.y * 0.2)), Math.round(b.y), 2, 2);
 
     if (fishEye && view) this.drawFishEye(fx, fy, view, now);
+    if (f.alive) this.drawThought(fx, fy, now);
 
     // effects
     this.effects = this.effects.filter((e) => now - e.t0 < (e.life || 1200));

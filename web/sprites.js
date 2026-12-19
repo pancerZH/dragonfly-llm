@@ -145,6 +145,17 @@ const OCTOPUS = [
   "................................",
 ];
 
+// Marks for the fish's thought bubble: likes it, dangerous, saw something happen.
+const HEART = [
+  ".rr...rr.", "rrrr.rrrr", "rwrrrrrrr", "rrrrrrrrr", ".rrrrrrr.", "..rrrrr..", "...rrr...", "....r....", ".........",
+];
+const DANGER = [
+  "....r....", "...rrr...", "...rwr...", "..rrwrr..", "..rrwrr..", ".rrrwrrr.", ".rrrrrrr.", "rrrrwrrrr", "rrrrrrrrr",
+];
+const ALERT = [
+  "...yyy...", "...yyy...", "...yyy...", "...yyy...", "....y....", ".........", "...yyy...", "...yyy...", ".........",
+];
+
 function swap(rows, map) {
   return rows.map((r) => [...r].map((ch) => map[ch] ?? ch).join(""));
 }
@@ -162,6 +173,9 @@ export const SPRITES = {
   shark: [SHARK],
   octopus: [OCTOPUS],
   octopusAngry: [swap(OCTOPUS, { t: "r", T: "R" })],
+  heart: [HEART],
+  danger: [DANGER],
+  alert: [ALERT],
 };
 
 // Which way each sprite is drawn (-1 = facing left, 1 = right); the renderer flips to match motion.

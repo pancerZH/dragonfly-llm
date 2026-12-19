@@ -144,6 +144,7 @@ function onEvent(ev) {
       st.seen[ev.victim] = true;
       beliefQueue.unshift(ev.sp);
       renderer.addEffect({ kind: "text", text: "目击!", color: "#ffe14f", r: ev.r, c: ev.c });
+      renderer.think(ev.sp, "alert");
     }
   }
 }
@@ -153,6 +154,7 @@ async function refreshBelief(sp) {
   const b = await brain.belief(W, speciesKey(sp));
   const prev = st.beliefs[sp];
   st.beliefs[sp] = b.label;
+  if (b.label !== "neutral" && b.label !== prev) renderer.think(sp, b.label === "like" ? "heart" : "danger");
   if (b.label !== "neutral" && !st.learned[sp]) {
     st.learned[sp] = b.label;
     addCoins(40);

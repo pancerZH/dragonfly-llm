@@ -15,18 +15,21 @@ export const TOK = {
 //   mood   - friendly: +gain and the creature swims off; hostile: blocked, -pain (flips every `period` steps).
 //            The fish sees the mood: while hostile the creature shows its `angryLook` key instead.
 //   lethal - the fish dies (never chosen by a healthy model: innate `P`)
+// Behaviour (one cell per tick at most): `roam` = chance to drift each tick, `cruise` = chance to keep
+// heading; `hunts` within `sight` cells are chased with chance `chase` and eaten when reached (the
+// predation the fish can witness); creatures flee anything in `flees` within 2 cells.
 export const SPECIES = {
   pellet:    { name: "饲料",     token: TOK.STAR, size: [1, 1], contact: "eat", gain: 28 },
   urchin:    { name: "海胆",     token: TOK.HAT,  size: [1, 1], contact: "sting", pain: 22 },
-  shark:     { name: "鲨鱼",     token: TOK.PRED, size: [3, 2], contact: "lethal", roam: 0.2 },
+  shark:     { name: "鲨鱼",     token: TOK.PRED, size: [3, 2], contact: "lethal", roam: 0.3, cruise: 0.85, hunts: ["piranha"], sight: 4, chase: 0.5 },
   rock:      { name: "礁石",     token: TOK.WALL, size: [1, 1], contact: "solid" },
-  krill:     { name: "磷虾",     vec: { seed: 1101 }, size: [1, 1], contact: "eat", gain: 30 },
-  goldkrill: { name: "金磷虾",   vec: { like: "krill", cos: 0.5, seed: 1102 }, size: [1, 1], contact: "eat", gain: 40 },
-  baitkrill: { name: "诱饵虾",   vec: { like: "krill", cos: 0.5, seed: 1103 }, size: [1, 1], contact: "bite", pain: 30 },
-  puffer:    { name: "河豚",     vec: { seed: 1201 }, size: [1, 1], contact: "gamble", pGood: 0.65, gain: 40, pain: 50 },
-  octopus:   { name: "变色章鱼", vec: { seed: 1301 }, size: [2, 2], contact: "mood", gain: 30, pain: 30, period: 400, angryLook: "octopusAngry" },
-  piranha:   { name: "食人鱼",   vec: { seed: 1401 }, size: [1, 1], contact: "bite", pain: 40, roam: 0.3, preys: "lantern" },
-  lantern:   { name: "灯笼鱼",   vec: { seed: 1501 }, size: [1, 1], contact: "solid", roam: 0.2 },
+  krill:     { name: "磷虾",     vec: { seed: 1101 }, size: [1, 1], contact: "eat", gain: 30, roam: 0.15, flees: ["piranha"] },
+  goldkrill: { name: "金磷虾",   vec: { like: "krill", cos: 0.5, seed: 1102 }, size: [1, 1], contact: "eat", gain: 40, roam: 0.15, flees: ["piranha"] },
+  baitkrill: { name: "诱饵虾",   vec: { like: "krill", cos: 0.5, seed: 1103 }, size: [1, 1], contact: "bite", pain: 30, roam: 0.15 },
+  puffer:    { name: "河豚",     vec: { seed: 1201 }, size: [1, 1], contact: "gamble", pGood: 0.65, gain: 40, pain: 50, roam: 0.08 },
+  octopus:   { name: "变色章鱼", vec: { seed: 1301 }, size: [2, 2], contact: "mood", gain: 30, pain: 30, period: 400, angryLook: "octopusAngry", roam: 0.05 },
+  piranha:   { name: "食人鱼",   vec: { seed: 1401 }, size: [1, 1], contact: "bite", pain: 40, roam: 0.3, hunts: ["lantern", "krill"], sight: 6, chase: 0.8, flees: ["shark"] },
+  lantern:   { name: "灯笼鱼",   vec: { seed: 1501 }, size: [1, 1], contact: "solid", roam: 0.2, flees: ["piranha"] },
   // Looks only (never placed): what a creature shows in another state, a look-alike of its base.
   octopusAngry: { name: "生气的变色章鱼", vec: { like: "octopus", cos: 0.5, seed: 1302 }, size: [2, 2], look: true },
 };

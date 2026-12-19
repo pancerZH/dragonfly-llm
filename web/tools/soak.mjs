@@ -37,7 +37,7 @@ function newLife(i, gen) {
   return { tank, W: brain.zeroW(), gen, age: 0, recent: [], run: 0, lastAct: -1 };
 }
 
-const blank = () => ({ runSum: 0, runs: 0, steps: 0, energy: 0, zeroE: 0, bucket: [[0, 0], [0, 0], [0, 0], [0, 0]], stuck: 0, contacts: {}, deaths: {}, ages: [], nearShark: 0, preyWitness: 0 });
+const blank = () => ({ runSum: 0, runs: 0, steps: 0, energy: 0, zeroE: 0, bucket: [[0, 0], [0, 0], [0, 0], [0, 0]], stuck: 0, contacts: {}, deaths: {}, ages: [], nearShark: 0, preyWitness: 0, witnessed: 0 });
 let win = blank();
 const report = [];
 const t0 = Date.now();
@@ -72,7 +72,10 @@ for (let step = 1; step <= STEPS; step++) {
       if (ev.type === "contact") {
         const key = ev.sp + (ev.pain > 0 ? "-" : ev.gain > 0 ? "+" : "0");
         win.contacts[key] = (win.contacts[key] || 0) + 1;
-      } else if (ev.type === "prey") win.preyWitness++;
+      } else if (ev.type === "prey") {
+        win.preyWitness++;
+        if (Math.max(Math.abs(ev.r - tank.fish.r), Math.abs(ev.c - tank.fish.c)) <= 4) win.witnessed++;
+      }
     }
     L.recent.push(tank.fish.r * 100 + tank.fish.c);
     if (L.recent.length > 40) L.recent.shift();
@@ -100,7 +103,7 @@ for (let step = 1; step <= STEPS; step++) {
       meanStraightRun: +(win.runSum / Math.max(1, win.runs)).toFixed(2),
       zeroEnergyFrac: +(win.zeroE / win.steps).toFixed(3),
       per1k: Object.fromEntries(Object.entries(win.contacts).sort().map(([k, v]) => [k, +((1000 * v) / win.steps).toFixed(1)])),
-      deaths: win.deaths, nearSharkPer1k: +((1000 * win.nearShark) / win.steps).toFixed(1), preyEvents: win.preyWitness,
+      deaths: win.deaths, nearSharkPer1k: +((1000 * win.nearShark) / win.steps).toFixed(1), preyEvents: win.preyWitness, witnessed: win.witnessed,
       foodPer1kByEnergy: win.bucket.map(([n, f]) => (n ? +((1000 * f) / n).toFixed(1) : null)),
       stepsByEnergy: win.bucket.map(([n]) => n),
       readNorm: Object.fromEntries(["DOT", "WALL", "STAR", "krill", "baitkrill", "piranha", "lantern"].map((nm) => [

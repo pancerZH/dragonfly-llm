@@ -256,33 +256,90 @@ export class Tank {
     for (const e of [...this.ents.values()]) {
       if (!this.ents.has(e.id)) continue;
       const sp = SPECIES[e.sp];
-      if (!sp.roam || this.rng.next() >= sp.roam) continue;
-      if (sp.preys && this.tryPrey(e, sp.preys)) continue;
-      for (const di of this.rng.shuffle([0, 1, 2, 3])) {
-        const [dr, dc] = DELTAS[di];
-        if (this.footprintFree(e.r + dr, e.c + dc, e.w, e.h, e.id)) {
-          this.moveEntity(e, e.r + dr, e.c + dc);
-          break;
-        }
+      if (!sp.roam) continue;
+      const hunter = sp.flees && this.nearest(e, sp.flees, 2);
+      if (hunter) {
+        if (this.rng.next() < 0.35) this.stepBy(e, (d) => -this.gap(d, hunter, true));
+        continue;
       }
+      const prey = sp.hunts && this.nearest(e, sp.hunts, sp.sight);
+      if (prey) {
+        if (this.rng.next() < sp.chase && !this.tryPrey(e, prey)) this.stepBy(e, (d) => this.gap(d, prey, true));
+        continue;
+      }
+      if (this.rng.next() < sp.roam) this.wander(e, sp);
     }
     const due = this.respawns.filter((x) => x.at <= this.t);
     this.respawns = this.respawns.filter((x) => x.at > this.t);
     for (const x of due) if (!this.spawn(x.sp, HALF + 1, x.size)) this.respawns.push({ ...x, at: this.t + 5 });
   }
 
-  // A 1x1 predator swims onto an adjacent victim, which vanishes (the witness signal the fish learns from).
-  tryPrey(e, victimSp) {
+  // Cells between two footprints (0 = overlapping, 1 = touching), Chebyshev or Manhattan.
+  gap(a, b, manhattan = false) {
+    const dr = Math.max(0, a.r - (b.r + b.h - 1), b.r - (a.r + a.h - 1));
+    const dc = Math.max(0, a.c - (b.c + b.w - 1), b.c - (a.c + a.w - 1));
+    return manhattan ? dr + dc : Math.max(dr, dc);
+  }
+
+  nearest(e, species, range) {
+    let best = null, bd = range + 1;
+    for (const o of this.ents.values()) {
+      if (o === e || !species.includes(o.sp)) continue;
+      const d = this.gap(e, o);
+      if (d < bd) { best = o; bd = d; }
+    }
+    return best;
+  }
+
+  // Move one free cell in the direction that minimises cost(footprint after the move), if it helps.
+  stepBy(e, cost) {
+    const here = cost(e);
+    let best = null, bc = here;
     for (const di of this.rng.shuffle([0, 1, 2, 3])) {
       const [dr, dc] = DELTAS[di];
-      const v = this.entityAt(e.r + dr, e.c + dc);
-      if (v && v.sp === victimSp) {
-        this.remove(v);
+      const n = { r: e.r + dr, c: e.c + dc, w: e.w, h: e.h };
+      if (!this.footprintFree(n.r, n.c, e.w, e.h, e.id)) continue;
+      const k = cost(n);
+      if (k < bc) { best = n; bc = k; }
+    }
+    if (best) this.moveEntity(e, best.r, best.c);
+  }
+
+  // Drift one cell, keeping the current heading with chance `cruise`.
+  wander(e, sp) {
+    const dirs = this.rng.shuffle([0, 1, 2, 3]);
+    if (e.dir !== undefined && this.rng.next() < (sp.cruise || 0)) dirs.unshift(e.dir);
+    for (const di of dirs) {
+      const [dr, dc] = DELTAS[di];
+      if (this.footprintFree(e.r + dr, e.c + dc, e.w, e.h, e.id)) {
         this.moveEntity(e, e.r + dr, e.c + dc);
-        this.respawns.push({ sp: victimSp, at: this.t + 30 });
-        this.events.push({ type: "prey", sp: e.sp, victim: victimSp, r: e.r, c: e.c });
-        return true;
+        e.dir = di;
+        return;
       }
+    }
+  }
+
+  // A predator next to its victim swims onto it in one move and the victim vanishes: the native
+  // 2-frame predation the fish learns from by watching. Only if the victim is all it would touch.
+  tryPrey(e, victim) {
+    if (this.gap(e, victim, true) !== 1) return false;
+    for (const [dr, dc] of DELTAS) {
+      const r = e.r + dr, c = e.c + dc;
+      let ok = true, hit = false;
+      for (let i = 0; i < e.h && ok; i++) {
+        for (let j = 0; j < e.w && ok; j++) {
+          if (!this.inside(r + i, c + j) || (r + i === this.fish.r && c + j === this.fish.c)) ok = false;
+          const o = this.entityAt(r + i, c + j);
+          if (o === victim) hit = true;
+          else if (o && o !== e) ok = false;
+        }
+      }
+      if (!ok || !hit) continue;
+      this.remove(victim);
+      this.moveEntity(e, r, c);
+      this.respawns.push({ sp: victim.sp, at: this.t + 30, size: [victim.w, victim.h] });
+      this.events.push({ type: "prey", sp: e.sp, victim: victim.sp, r: victim.r, c: victim.c });
+      return true;
     }
     return false;
   }
