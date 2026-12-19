@@ -17,6 +17,7 @@ export = [
     "onnxscript>=0.7.2",
 ]
 llm = [
+    "flash-linear-attention>=0.6.2",
     "transformers>=4.51",
 ]
 

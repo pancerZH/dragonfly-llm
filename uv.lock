@@ -148,6 +148,7 @@ export = [
     { name = "onnxscript" },
 ]
 llm = [
+    { name = "flash-linear-attention" },
     { name = "transformers" },
 ]
 
@@ -164,7 +165,19 @@ export = [
     { name = "onnxruntime", specifier = ">=1.32.0" },
     { name = "onnxscript", specifier = ">=0.7.2" },
 ]
-llm = [{ name = "transformers", specifier = ">=4.51" }]
+llm = [
+    { name = "flash-linear-attention", specifier = ">=0.6.2" },
+    { name = "transformers", specifier = ">=4.51" },
+]
+
+[[package]]
+name = "einops"
+version = "0.8.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/77/850bef8d72ffb9219f0b1aac23fbc1bf7d038ee6ea666f331fa273031aa2/einops-0.8.2.tar.gz", hash = "sha256:609da665570e5e265e27283aab09e7f279ade90c4f01bcfca111f3d3e13f2827", size = 56261, upload-time = "2026-01-26T04:13:17.638Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl", hash = "sha256:54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193", size = 65638, upload-time = "2026-01-26T04:13:18.546Z" },
+]
 
 [[package]]
 name = "filelock"
@@ -173,6 +186,32 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e1/5a/5bdcce1c2256e39a5d0c9e67f3bfaccdf86d951b418b2efc8736a2a700e0/filelock-4.6.2.tar.gz", hash = "sha256:0b1f2853ba8e2497316a5c8df19f02c2d658d3c4374a24206a5c8a0b071f874a", size = 773826, upload-time = "2026-12-18T00:16:36.23Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/61/fe/ff61ca3deea39427f160258a1ab5219db9058893e3eca33f62c881d43614/filelock-4.6.2-py3-none-any.whl", hash = "sha256:115d34506566898db8d5ff1e2a09a7a5714442ba3e85c9865bd8fa77d7ce3a05", size = 250162, upload-time = "2026-12-18T00:16:34.519Z" },
+]
+
+[[package]]
+name = "fla-core"
+version = "0.6.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "einops" },
+    { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/58/34/b0a6291e6b753c9bffb7545f61a06d11f4a78850ec955562cca4d5db247d/fla_core-0.6.2.tar.gz", hash = "sha256:49ee987dc85e08a92b5f483e42989f180b3418f6400bf4f5f5e87718f1bbf89a", size = 989089, upload-time = "2026-12-18T08:18:10.675Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/17/7b/d9bdeb9decc3c4005bc917557e945729758aa50f21b8e2fe431688b3d9f0/fla_core-0.6.2-py3-none-any.whl", hash = "sha256:8b061ad4dd4aba3f9ddf91dbd75aed1fe4473a011d12d2251df52a19530e7e4a", size = 1382014, upload-time = "2026-12-18T08:18:09.39Z" },
+]
+
+[[package]]
+name = "flash-linear-attention"
+version = "0.6.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "fla-core" },
+    { name = "transformers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/64/14/121f3eeb09fb631673d1a98432ef7a451c16d7c2c1ee3f30bf8e52da9d9e/flash_linear_attention-0.6.2.tar.gz", hash = "sha256:71a101b62c02c74bb21e0f06188e2e37fd78f8741473e42ee14cd25bdf95e282", size = 234478, upload-time = "2026-12-18T08:18:13.428Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/60/56/81f44c828826077c6fa166145c604b3c4d208bb1c94703ae14777046cfdb/flash_linear_attention-0.6.2-py3-none-any.whl", hash = "sha256:605fdb1675046fdf7e068bbbd5892b63ee6b20555c2e538fc9745370cbb30105", size = 435056, upload-time = "2026-12-18T08:18:12.127Z" },
 ]
 
 [[package]]
