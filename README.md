@@ -61,7 +61,7 @@ tests/
 
 ## Cyber Tank (browser idle game)
 
-`web/` is a pixel-art idle game driven by the starter-v1 model (checkpoint `starter-v7-k8-s0`) running in the browser
+`web/` is a pixel-art idle game driven by the starter-v1 model (checkpoint `starter-v10b-k8-s0`) running in the browser
 (onnxruntime-web, WebGPU with WASM fallback). Rules live once, in JavaScript (`web/engine/`):
 
 - **Sensor layer**: the tank is a logic grid; creatures of any size occupy a footprint and every
@@ -76,9 +76,9 @@ tests/
   keeps `W` untouched. Soak tests (16 tanks, 6000 steps) stay healthy, and directed probes
   (`web/tools/hunger.mjs`) still find food anywhere in view, front or rear, at age 3000.
 - **Lifespan**: each fish lives 6000 ticks, the tested range, and its successor starts with `W = 0`.
-- **Neutral lantern fish are shy**: touching one makes it swim off. As a solid obstacle (`--species
-  '{"lantern":{"contact":"solid"}}'`) bumps grow with age: a starving fish keeps pushing toward a
-  pellet behind it, and after ~1500 steps of memory a single bump can make it seek the lantern.
+- **Neutral lantern fish are solid**: bumping one gives nothing and the fish cannot pass. Since
+  checkpoint v10b the fish learns from one bump to route around it; with v7 bumps grew with age
+  (0.5 to 270 per 1k steps over 6000 steps), so lanterns used to swim off when touched.
 
 ```bash
 uv run --group export python scripts/export_onnx.py   # writes web/model/ and checks ORT vs PyTorch

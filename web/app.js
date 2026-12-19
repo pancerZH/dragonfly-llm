@@ -9,9 +9,9 @@ import { Renderer, keyColor, keyGlyph } from "./render.js";
 import { spriteCanvas, checkSprites } from "./sprites.js";
 
 const SAVE_KEY = "dragonfly-tank-v1";
-const MODEL_VER = "starter-v7-k8-s0";
+const MODEL_VER = "starter-v10b-k8-s0";
 const TICK_MS = { 1: 500, 2: 250, 4: 125 };
-// Soak tests (tools/soak.mjs) keep v7 healthy over 6000 steps of carried memory; a fish lives that
+// Soak tests (tools/soak.mjs) keep the model healthy over 6000 steps of carried memory; a fish lives that
 // long (about 50 minutes at 1x) and then hatches a successor with empty memory.
 const LIFESPAN = 6000;
 // The model's probabilities are calibrated (e.g. ~12% side turns in open water), so sample them as is.

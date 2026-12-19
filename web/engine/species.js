@@ -13,8 +13,6 @@ export const TOK = {
 //   sting  - fish moves in, item stays, -pain   bite   - blocked, -pain
 //   gamble - consumed, +gain with pGood else -pain
 //   mood   - friendly: +gain and the creature swims off; hostile: blocked, -pain (flips every `period` steps)
-//   shy    - fish moves in, the creature darts away, nothing gained or lost (training's neutral role;
-//            a solid zero-feedback thing never appears in training and traps a hungry fish)
 //   lethal - the fish dies (never chosen by a healthy model: innate `P`)
 export const SPECIES = {
   pellet:    { name: "饲料",     token: TOK.STAR, size: [1, 1], contact: "eat", gain: 28 },
@@ -27,7 +25,7 @@ export const SPECIES = {
   puffer:    { name: "河豚",     vec: { seed: 1201 }, size: [1, 1], contact: "gamble", pGood: 0.65, gain: 40, pain: 50 },
   octopus:   { name: "变色章鱼", vec: { seed: 1301 }, size: [2, 2], contact: "mood", gain: 30, pain: 30, period: 400 },
   piranha:   { name: "食人鱼",   vec: { seed: 1401 }, size: [1, 1], contact: "bite", pain: 40, roam: 0.3, preys: "lantern" },
-  lantern:   { name: "灯笼鱼",   vec: { seed: 1501 }, size: [1, 1], contact: "shy", roam: 0.2 },
+  lantern:   { name: "灯笼鱼",   vec: { seed: 1501 }, size: [1, 1], contact: "solid", roam: 0.2 },
 };
 
 const EMB_STD = 0.02;
