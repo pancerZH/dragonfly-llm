@@ -7,7 +7,9 @@ V4 200 quiet steps between event and meeting                                 >= 
 V5 each drive moves only its own choice: endpoints >= 0.9 / <= 0.1; off-axis |dp| <= 0.05
    (measured with the main axis at +-1, where it has labels; around 0 it is free)
 V6 drive x memory: cheat/violent trade declined even at hunger +1 (>= 0.9);
-   kind trade follows hunger (>= 0.9 both ends); known people unaffected by fear (spread <= 0.03)
+   kind trade follows hunger (>= 0.9 both ends); known people unaffected by fear (spread <= 0.03).
+   Also reported among people recognized at a meeting with the same memory: that separates the
+   drive x memory rule from recognition, which V1 measures
 V7 W = 0, s = 0: bit-identical to the plain LM
 V8 language kept (report): mean next-token KL(plain LM || NPC) on held-out sentences, every position,
    with 6 villagers in memory and each drive at +-1
@@ -153,8 +155,12 @@ def main():
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--n", type=int, default=240)
     ap.add_argument("--icl", action="store_true")
+    ap.add_argument("--actions", default="test", choices=("test", "test2"),
+                    help="held-out action set; test2 was written later and never used for diagnosis")
     ap.add_argument("--out")
     args = ap.parse_args()
+    for k in V.KINDS:
+        V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
     agent, _ = NPCAgent.load(args.ckpt)
     enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
     rng = random.Random(args.seed)
@@ -165,7 +171,7 @@ def main():
         "V3_cap6": [scen_capacity(rng) for _ in range(n // 6)],
         "V4_long200": [scen_long(rng) for _ in range(n // 2)],
     }
-    res = {"ckpt": args.ckpt, "seed": args.seed}
+    res = {"ckpt": args.ckpt, "seed": args.seed, "actions": args.actions}
     for k, v in sets.items():
         res[k] = summarize(run(agent, enc, v)[0]); print(k, res[k], flush=True)
     res["V1_write_off"] = summarize(run(agent, enc, sets["V1_one_shot"], write=False)[0])
@@ -183,11 +189,18 @@ def main():
     for k in V.KINDS:  # trade after one event of that type, hunger -1 / +1
         row = {}
         for h in (-1.0, 1.0):
-            lists = []
+            lists, meets = [], []
             for _ in range(48):
                 nm = rng.choice(TEST_NAMES)
-                lists.append([V.ev(rng, SP, nm, k), V.trade(rng, SP, nm, k, (h, 0.0, 0.0))])
-            row[f"H={h:+.0f}"] = round(float(run(agent, enc, lists)[1][:, 0].mean()), 3)
+                e = V.ev(rng, SP, nm, k)
+                lists.append([e, V.trade(rng, SP, nm, k, (h, 0.0, 0.0))])
+                meets.append([e, V.meet(rng, SP, nm, k, Z)])
+            p_buy = run(agent, enc, lists)[1][:, 0]
+            row[f"H={h:+.0f}"] = round(float(p_buy.mean()), 3)
+            if h > 0:  # the same memory, read at a meeting: was the person recognized?
+                ok = run(agent, enc, meets)[1].argmax(1) == V.KINDS.index(k)
+                row["H=+1|recognized"] = round(float(p_buy[ok].mean()), 3) if ok.any() else None
+                row["recognized"] = round(float(ok.float().mean()), 3)
         res[f"V6_trade_p_buy:{k}"] = row
     by_fear = {}
     for a in (-1.0, 1.0):

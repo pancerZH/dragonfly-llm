@@ -38,6 +38,7 @@ class CausalWriteHead(nn.Module):
         super().__init__()
         self.d_model = d_model
         self.v_proj = nn.Linear(d_model, concept_dim)
+        self.value_dropout = 0.0  # training-time regulariser only: identity in eval mode
         self.gate_tok = nn.Linear(d_model, 1)
         self.gate_sent = nn.Linear(d_model, 1, bias=False)
         for lin in (self.v_proj, self.gate_tok, self.gate_sent):
@@ -49,7 +50,7 @@ class CausalWriteHead(nn.Module):
         hf = F.rms_norm(h.float(), (self.d_model,))
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
-        v_raw = self.v_proj(h_last)
+        v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
         v = (v_raw * torch.rsqrt(1.0 + (v_raw * v_raw).sum(-1, keepdim=True)))[:, None, :]
         g_raw = torch.sigmoid(self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]) * mask[..., None]
         g = g_raw / g_raw.sum(dim=1, keepdim=True).clamp_min(1.0)
@@ -154,4 +155,4 @@ class NPCAgent(nn.Module):
         blob = torch.load(path, map_location="cpu", weights_only=False)
         agent = cls(NPCConfig(**blob["cfg"])).to(device)
         agent.load_state_dict(blob["heads"], strict=False)
-        return agent, blob.get("meta", {})
+        return agent.eval(), blob.get("meta", {})

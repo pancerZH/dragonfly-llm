@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--write_cost_delay", type=int, default=300)
     ap.add_argument("--write_cost_ramp", type=int, default=300)
     ap.add_argument("--quiet_dw_cost", type=float, default=0.3)
+    ap.add_argument("--value_dropout", type=float, default=0.0, help="dropout on the sentence state before v_proj (training only)")
     ap.add_argument("--lm_kl", type=float, default=0.0, help="weight of the language-preservation KL")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
@@ -114,6 +115,7 @@ def main():
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
+    agent.write_head.value_dropout = args.value_dropout
     enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
     opt = torch.optim.AdamW(agent.trainable_parameters(), lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(
