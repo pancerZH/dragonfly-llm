@@ -40,7 +40,10 @@ const $ = (id) => document.getElementById(id);
 let brain, tank, renderer, W, rng;
 let st; // persistent game state besides the tank
 let speed = 1, paused = false, fishEye = false;
-let lastTick = performance.now(), tickDur = TICK_MS[1];
+// Tween clock: when the fish last moved and the recent gap between moves. Set at the move itself, not
+// when tick() returns (it may still run a belief probe), or sprites jump ahead and snap back. A move
+// tweens over 80% of the gap so it ends before the next one starts despite timer jitter.
+let lastStep = performance.now(), stepGap = TICK_MS[1];
 let beliefQueue = [];
 
 function newState() {
@@ -111,6 +114,9 @@ async function tick() {
   const [out] = await brain.forward([it]);
   W = out.W;
   tank.step(sampleAction(out.logits, rng, TEMP));
+  const now = performance.now();
+  stepGap = 0.7 * stepGap + 0.3 * Math.min(1.5 * TICK_MS[speed], Math.max(TICK_MS[speed], now - lastStep));
+  lastStep = now;
   st.age++;
   for (const ev of tank.events) onEvent(ev);
   if (!tank.fish.alive) newLife(tank.fish.cause === "shark" ? "被鲨鱼吃掉了" : "离开了");
@@ -187,8 +193,6 @@ async function loop() {
     const t0 = performance.now();
     if (!paused && tank) {
       await tick();
-      tickDur = TICK_MS[speed];
-      lastTick = performance.now();
       st.playMs += TICK_MS[speed];
     }
     const spent = performance.now() - t0;
@@ -197,7 +201,7 @@ async function loop() {
 }
 
 function frame(now) {
-  renderer.draw(now, (now - lastTick) / tickDur, { fishEye, view: tank.currView, octoFriendly: tank.isFriendly(SPECIES.octopus) });
+  renderer.draw(now, (now - lastStep) / (0.8 * stepGap), { fishEye, view: tank.currView, octoFriendly: tank.isFriendly(SPECIES.octopus) });
   if (Math.floor(now / 250) !== frame.k) {
     frame.k = Math.floor(now / 250);
     updateHud();
@@ -388,6 +392,8 @@ async function createBrain(parts) {
       console.warn("WebGPU unavailable, using WASM", e);
     }
   }
+  // Run WASM inference in a worker so it never blocks drawing (a step takes ~60 ms, a belief probe more).
+  ort.env.wasm.proxy = true;
   return [await Brain.create(ort, parts, { executionProviders: ["wasm"] }), "WASM"];
 }
 
@@ -412,6 +418,10 @@ async function boot() {
     toast("点击鱼缸投喂饲料。小鱼天生认得饲料、海胆和鲨鱼，其他生物要靠自己去学");
   }
   renderer = new Renderer($("tank"), tank);
+  const fit = () => document.documentElement.style.setProperty("--hdr", `${document.querySelector("header").offsetHeight}px`);
+  document.documentElement.style.setProperty("--aspect", tank.w / tank.h);
+  addEventListener("resize", fit);
+  fit();
   if (new URLSearchParams(location.search).has("debug")) window.__game = { get tank() { return tank; }, renderer };
   bindUi();
   $("loading").remove();

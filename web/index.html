@@ -16,8 +16,11 @@
   .bar { width:140px; height:10px; border:1px solid var(--c); box-shadow:0 0 6px var(--c) inset; }
   #energy-fill { height:100%; background:var(--g); box-shadow:0 0 8px var(--g); transition:width .3s; }
   #energy-fill.low { background:var(--r); box-shadow:0 0 8px var(--r); }
-  main { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; padding:14px 18px; }
-  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; padding:14px 18px; align-items:start; }
+  /* Fit the tank and its controls in the window: width capped by the height left under the header. */
+  #play { width:min(100%, calc((100dvh - var(--hdr, 50px) - 92px) * var(--aspect, 1.82))); justify-self:center; }
+  .side { max-height:calc(100dvh - var(--hdr, 50px) - 28px); overflow-y:auto; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } #play { width:100%; } .side { max-height:none; } }
   .stage { position:relative; border:1px solid var(--c); box-shadow:0 0 18px rgba(62,240,255,.25); background:#000; }
   #tank { display:block; width:100%; image-rendering:pixelated; cursor:crosshair; }
   .stage::after { content:""; position:absolute; inset:0; pointer-events:none;
@@ -67,7 +70,7 @@
   <div class="stat">推理 <b id="backend">—</b></div>
 </header>
 <main>
-  <section>
+  <section id="play">
     <div class="stage"><canvas id="tank"></canvas></div>
     <div class="controls">
       <div class="speed"><button id="sp1" class="on">1×</button><button id="sp2">2×</button><button id="sp4">4×</button></div>

@@ -13,6 +13,7 @@ export class Renderer {
     this.cv = canvas;
     this.g = canvas.getContext("2d");
     this.effects = [];
+    this.vis = new Map(); // entity id or "fish" -> tween state, see place()
     this.bubbles = [];
     this.facing = 1;
     this.setTank(tank);
@@ -31,6 +32,24 @@ export class Renderer {
     }));
   }
 
+  // Where to draw something this frame. Each move tweens from where the sprite was last drawn, not
+  // from its previous cell, so a move that starts before the last one finished never jumps back;
+  // jumps of more than one cell (respawn, relocation) snap.
+  place(key, pr, pc, r, c, a) {
+    let v = this.vis.get(key);
+    if (!v || ((v.r !== r || v.c !== c) && Math.abs(r - pr) + Math.abs(c - pc) > 1)) {
+      const far = Math.abs(r - pr) + Math.abs(c - pc) > 1;
+      v = { sy: far ? r : pr, sx: far ? c : pc };
+      this.vis.set(key, v);
+    }
+    v.r = r;
+    v.c = c;
+    v.y = lerp(v.sy, r, a);
+    v.x = lerp(v.sx, c, a);
+    v.seen = this.frameNo;
+    return v;
+  }
+
   addEffect(e) {
     this.effects.push({ ...e, t0: performance.now() });
   }
@@ -38,6 +57,15 @@ export class Renderer {
   draw(now, alpha, { fishEye = false, view = null, octoFriendly = true } = {}) {
     const g = this.g, tank = this.tank, W = this.cv.width, H = this.cv.height;
     const a = ease(Math.min(1, Math.max(0, alpha)));
+    this.frameNo = (this.frameNo || 0) + 1;
+    if (tank.t !== this.lastT) {
+      // a new tick: every tween restarts from the position drawn last frame
+      this.lastT = tank.t;
+      for (const [k, v] of this.vis) {
+        if (v.seen < this.frameNo - 1) this.vis.delete(k);
+        else { v.sy = v.y; v.sx = v.x; }
+      }
+    }
 
     // water
     const grd = g.createLinearGradient(0, 0, 0, H);
@@ -73,7 +101,8 @@ export class Renderer {
 
     // entities
     for (const e of tank.ents.values()) {
-      const x = Math.round(lerp(e.pc ?? e.c, e.c, a) * CELL), y = Math.round(lerp(e.pr ?? e.r, e.r, a) * CELL);
+      const p = this.place(e.id, e.pr ?? e.r, e.pc ?? e.c, e.r, e.c, a);
+      const x = Math.round(p.x * CELL), y = Math.round(p.y * CELL);
       if (e.sp === "rock") {
         g.drawImage(rockCanvas(e.w, e.h, e.id + 1), x, y);
         continue;
@@ -89,7 +118,7 @@ export class Renderer {
     if (tank.ents.size) {
       for (const e of tank.ents.values()) {
         if (e.sp !== "lantern") continue;
-        const x = lerp(e.pc, e.c, a) * CELL, y = lerp(e.pr, e.r, a) * CELL;
+        const p = this.vis.get(e.id), x = p.x * CELL, y = p.y * CELL;
         g.globalAlpha = 0.18 + 0.08 * Math.sin(now * 0.005 + e.id);
         g.fillStyle = PALETTE.l;
         g.beginPath();
@@ -102,7 +131,8 @@ export class Renderer {
     // the fish
     const f = tank.fish;
     if (f.c !== f.pc) this.facing = f.c > f.pc ? 1 : -1;
-    const fx = lerp(f.pc, f.c, a) * CELL, fy = lerp(f.pr, f.r, a) * CELL + Math.round(Math.sin(now * 0.006));
+    const fp = this.place("fish", f.pr, f.pc, f.r, f.c, a);
+    const fx = fp.x * CELL, fy = fp.y * CELL + Math.round(Math.sin(now * 0.006));
     if (f.alive) {
       g.globalAlpha = 0.25;
       g.fillStyle = PALETTE.c;
