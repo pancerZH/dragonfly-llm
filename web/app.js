@@ -2,10 +2,10 @@
 
 import * as ort from "./vendor/ort.min.mjs";
 import { Brain, sampleAction } from "./engine/brain.js";
-import { Tank, populate, speciesKey, SPECIES_IDS, VIEW } from "./engine/world.js";
+import { Tank, populate, speciesKey, SPECIES_IDS } from "./engine/world.js";
 import { SPECIES } from "./engine/species.js";
 import { Rng } from "./engine/rng.js";
-import { Renderer, keyColor, keyGlyph } from "./render.js";
+import { Renderer } from "./render.js";
 import { spriteCanvas, checkSprites } from "./sprites.js";
 
 const SAVE_KEY = "dragonfly-tank-v1";
@@ -34,7 +34,6 @@ const SHOP = [
 const FEEDER_PRICE = 300;
 const STARTER = { pellet: 6, krill: 5, lantern: 4, urchin: 2, puffer: 2 }; // also used by tools/soak.mjs --game
 const MAX_PELLETS = 6;
-const BELIEF_TEXT = { like: "喜欢", fear: "害怕", neutral: "无所谓", unseen: "未接触" };
 
 const $ = (id) => document.getElementById(id);
 let brain, tank, renderer, W, rng;
@@ -75,14 +74,14 @@ function load() {
     } else {
       // A new model cannot read the old one's memory: keep the tank, coins and family, clear W.
       W = brain.zeroW();
-      toast("小鱼换了一个新大脑：鱼缸和泡泡币都还在，这一生学到的东西要重新学");
+      toast("小鱼换了新大脑");
     }
     rng = new Rng(o.rng);
     const away = Math.min(OFFLINE_CAP_S, (Date.now() - st.savedAt) / 1000);
     const gain = Math.floor(away * (st.rate || 0) * 0.3);
     if (away > 120 && gain > 0) {
       st.coins += gain;
-      toast(`离线 ${fmtDur(away)}：小鱼在睡觉，鱼缸按之前的产出估算给了 ${gain} 泡泡币`);
+      toast(`离线 ${fmtDur(away)} · +${gain}`);
     }
     return true;
   } catch (e) {
@@ -97,10 +96,10 @@ function fmtDur(s) {
 
 function toast(msg) {
   const el = document.createElement("div");
-  el.className = "toast";
+  el.className = "toast px";
   el.textContent = msg;
   $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), 5200);
+  setTimeout(() => el.remove(), 3200);
 }
 
 function addCoins(n) {
@@ -143,7 +142,6 @@ function onEvent(ev) {
       st.seen[ev.sp] = true;
       st.seen[ev.victim] = true;
       beliefQueue.unshift(ev.sp);
-      renderer.addEffect({ kind: "text", text: "目击!", color: "#ffe14f", r: ev.r, c: ev.c });
       renderer.think(ev.sp, "alert");
     }
   }
@@ -158,16 +156,14 @@ async function refreshBelief(sp) {
   if (b.label !== "neutral" && !st.learned[sp]) {
     st.learned[sp] = b.label;
     addCoins(40);
-    toast(`顿悟！小鱼认定「${SPECIES[sp].name}」是${b.label === "like" ? "好东西" : "危险的"}（+40 泡泡币）`);
-  } else if (prev && prev !== b.label && b.label !== "neutral") {
-    toast(`小鱼改变了对「${SPECIES[sp].name}」的看法：${BELIEF_TEXT[b.label]}`);
+    renderer.addEffect({ kind: "text", text: "+40", color: "#ffe14f", r: tank.fish.r - 1, c: tank.fish.c, life: 1600 });
   }
 }
 
 function newLife(why) {
   const old = st.gen;
   const learned = Object.keys(st.learned).length;
-  toast(`第 ${old} 代小鱼${why}，活了 ${st.age} 步，学会了 ${learned} 种生物。它留下一颗卵，新的小鱼只带着本能出生`);
+  toast(`第 ${old} 代小鱼${why}`);
   addCoins(Math.floor(st.age / 50) + 30 * learned);
   st.history = [{ gen: old, age: st.age, learned, why }, ...(st.history || [])].slice(0, 12);
   renderer.addEffect({ kind: "burst", color: "#3ef0ff", r: tank.fish.r, c: tank.fish.c, life: 1500 });
@@ -216,93 +212,68 @@ function updateHud() {
   const e = tank.fish.energy;
   $("energy-fill").style.width = `${e}%`;
   $("energy-fill").className = e < 25 ? "low" : "";
-  $("energy-num").textContent = Math.round(e);
   $("coins").textContent = st.coins;
-  $("age").textContent = st.age;
   $("gen").textContent = st.gen;
   $("life-fill").style.width = `${(100 * st.age) / LIFESPAN}%`;
-  const hist = (st.history || []).map((h) => `<div>第 ${h.gen} 代 · ${h.age} 步 · 学会 ${h.learned} 种 · ${h.why}</div>`).join("");
+  const learned = Object.keys(st.learned).length;
+  const line = (g, age, n, now) => `<div class="${now ? "now" : ""}">第 ${g} 代 · ${age} 步 · ${n} 种${now ? " ◀" : ""}</div>`;
+  const hist = line(st.gen, st.age, learned, true) + (st.history || []).map((h) => line(h.gen, h.age, h.learned)).join("");
   if (hist !== updateHud.hist) {
     updateHud.hist = hist;
-    $("history").innerHTML = hist || "<div>第一代小鱼还在长大</div>";
+    $("history").innerHTML = hist;
   }
-  drawEye();
-  drawMemory();
   renderShop();
 }
 
-function drawEye() {
-  const cv = $("eye"), g = cv.getContext("2d"), n = 14;
-  g.fillStyle = "#050a14";
-  g.fillRect(0, 0, cv.width, cv.height);
-  g.font = "bold 11px monospace";
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  const v = tank.currView;
-  for (let i = 0; i < VIEW; i++) {
-    for (let j = 0; j < VIEW; j++) {
-      const key = v[i * VIEW + j];
-      g.fillStyle = keyColor(key) || "#1d2a3a";
-      g.fillText(keyGlyph(key), j * n + n / 2, i * n + n / 2 + 1);
+// Draw every <canvas data-ico="sprite"> under `root` (species icons, marks, UI icons).
+function paintIcons(root) {
+  for (const cv of root.querySelectorAll("canvas[data-ico]")) {
+    const name = cv.dataset.ico;
+    const g = cv.getContext("2d");
+    if (name === "rock") {
+      cv.width = cv.height = 16;
+      g.fillStyle = "#5b6275";
+      g.fillRect(2, 5, 12, 9);
+      g.fillStyle = "#7d859a";
+      g.fillRect(3, 5, 10, 2);
+      continue;
     }
+    const src = spriteCanvas(name);
+    cv.width = src.width;
+    cv.height = src.height;
+    g.drawImage(src, 0, 0);
   }
 }
 
-function drawMemory() {
-  const cv = $("mem"), g = cv.getContext("2d");
-  const k = 8, d = W.length / k;
-  const norms = new Array(k).fill(0);
-  for (let j = 0; j < d; j++) for (let m = 0; m < k; m++) norms[m] += W[j * k + m] ** 2;
-  g.clearRect(0, 0, cv.width, cv.height);
-  const bw = cv.width / k;
-  norms.forEach((n2, m) => {
-    const h = Math.min(1, Math.sqrt(n2) / 1.2) * (cv.height - 4);
-    g.fillStyle = `hsl(${190 + m * 18} 100% 60%)`;
-    g.shadowColor = g.fillStyle;
-    g.shadowBlur = 6;
-    g.fillRect(m * bw + 3, cv.height - 2 - h, bw - 6, h);
-  });
-  g.shadowBlur = 0;
+// What the fish thinks of a species, as a mark: innate knowledge, or what it learned this life.
+const INNATE_MARK = { urchin: "danger", shark: "danger", pellet: "heart" };
+const LEARNED_MARK = { like: "heart", fear: "danger", neutral: "meh", unseen: "qmark" };
+function markOf(sp) {
+  if (SPECIES[sp].token !== undefined) return INNATE_MARK[sp] || null;
+  return LEARNED_MARK[st.seen[sp] ? st.beliefs[sp] || "neutral" : "unseen"];
 }
 
 function renderShop() {
   const counts = {};
   for (const e of tank.ents.values()) counts[e.sp] = (counts[e.sp] || 0) + 1;
+  const ico = (name, cls = "") => (name ? `<canvas data-ico="${name}" class="${cls}"></canvas>` : "");
   const rows = SHOP.map(({ sp, price, cap }) => {
     const n = counts[sp] || 0;
-    const novel = SPECIES[sp].token === undefined;
-    const belief = (s) => (st.seen[s] ? st.beliefs[s] || "neutral" : "unseen");
-    const tagOf = (s, prefix = "") => `<span class="tag ${belief(s)}">${prefix}${BELIEF_TEXT[belief(s)]}</span>`;
     const angry = SPECIES[sp].angryLook;
-    const tag = !novel ? `<span class="tag innate">本能</span>`
-      : angry ? `<span class="tags">${tagOf(sp, "平时 ")}${tagOf(angry, "生气 ")}</span>` : tagOf(sp);
+    const marks = angry ? ico(sp, "mini") + ico(markOf(sp)) + ico(angry, "mini") + ico(markOf(angry)) : ico(markOf(sp));
     const dis = st.coins < price || n >= cap ? "disabled" : "";
-    return `<div class="row"><canvas class="ico" data-sp="${sp}" width="16" height="16"></canvas>
-      <div class="nm">${SPECIES[sp].name}<small>×${n}</small></div>${tag}
-      <button data-buy="${sp}" ${dis}>${price}</button>
-      <button class="rm" data-rm="${sp}" ${n ? "" : "disabled"} title="放生一只">−</button></div>`;
+    return `<div class="row">${ico(sp, "ico")}<div class="nm">${SPECIES[sp].name}<small>×${n}</small></div>
+      <span class="marks">${marks}</span>
+      <button data-buy="${sp}" ${dis}>${ico("coin")}${price}</button>
+      <button class="rm" data-rm="${sp}" ${n ? "" : "disabled"}>−</button></div>`;
   });
-  const feeder = tank.feeder
-    ? `<div class="row note">自动喂食器已安装：吃掉的饲料会补上</div>`
-    : `<div class="row"><canvas class="ico" data-sp="pellet" width="16" height="16"></canvas><div class="nm">自动喂食器</div><span></span>
-      <button data-buy-feeder ${st.coins < FEEDER_PRICE ? "disabled" : ""}>${FEEDER_PRICE}</button><span></span></div>`;
+  const feeder = `<div class="row">${ico("pellet", "ico")}<div class="nm">自动喂食器</div><span></span>
+    ${tank.feeder ? `<span class="marks">${ico("check")}</span>` : `<button data-buy-feeder ${st.coins < FEEDER_PRICE ? "disabled" : ""}>${ico("coin")}${FEEDER_PRICE}</button>`}<span></span></div>`;
   const html = rows.join("") + feeder;
   if (html !== renderShop.last) {
     renderShop.last = html;
     $("shop").innerHTML = html;
-    for (const cv of $("shop").querySelectorAll("canvas.ico")) {
-      const sp = cv.dataset.sp;
-      const src = sp === "rock" ? null : spriteCanvas(sp);
-      const g = cv.getContext("2d");
-      if (src) {
-        cv.width = src.width;
-        cv.height = src.height;
-        g.drawImage(src, 0, 0);
-      } else {
-        g.fillStyle = "#3d4558";
-        g.fillRect(2, 4, 12, 10);
-      }
-    }
+    paintIcons($("shop"));
   }
 }
 
@@ -315,7 +286,7 @@ function bindUi() {
       if (st.coins < item.price) return;
       const size = item.sp === "rock" ? rng.pick([[1, 1], [2, 1], [1, 2], [2, 2], [3, 1]]) : null;
       if (tank.spawn(item.sp, 2, size)) st.coins -= item.price;
-      else toast("鱼缸里没有放得下的空位了");
+      else toast("没有空位了");
     } else if (b.dataset.rm) {
       const e = [...tank.ents.values()].reverse().find((x) => x.sp === b.dataset.rm);
       if (e) tank.remove(e);
@@ -327,10 +298,11 @@ function bindUi() {
     updateHud();
   });
   $("tank").addEventListener("click", (ev) => {
-    const rect = ev.target.getBoundingClientRect();
-    const c = Math.floor(((ev.clientX - rect.left) / rect.width) * tank.w);
-    const r = Math.floor(((ev.clientY - rect.top) / rect.height) * tank.h);
-    if (tank.count("pellet") >= MAX_PELLETS) return toast(`鱼缸里最多同时 ${MAX_PELLETS} 粒饲料`);
+    const rect = ev.target.getBoundingClientRect(), cv = ev.target;
+    const cell = renderer.cellAt(((ev.clientX - rect.left) / rect.width) * cv.width, ((ev.clientY - rect.top) / rect.height) * cv.height);
+    if (!cell) return;
+    const [r, c] = cell;
+    if (tank.count("pellet") >= MAX_PELLETS) return toast(`最多 ${MAX_PELLETS} 粒饲料`);
     if ((r === tank.fish.r && c === tank.fish.c) || !tank.add("pellet", r, c)) return;
     renderer.addEffect({ kind: "drop", r, c, life: 500 });
   });
@@ -342,7 +314,8 @@ function bindUi() {
   }
   $("pause").addEventListener("click", () => {
     paused = !paused;
-    $("pause").textContent = paused ? "继续" : "暂停";
+    $("pause").textContent = paused ? "▶" : "❚❚";
+    $("pause").title = paused ? "继续" : "暂停";
   });
   $("eyebtn").addEventListener("click", () => {
     fishEye = !fishEye;
@@ -406,26 +379,27 @@ async function createBrain(parts) {
 async function boot() {
   checkSprites();
   const prog = (label, got, total) => {
-    $("load-text").textContent = `${label} ${(got / 1e6).toFixed(1)}${total ? ` / ${(total / 1e6).toFixed(1)}` : ""} MB`;
     if (total) $("load-fill").style.width = `${(100 * got) / total}%`;
+    $("load-text").textContent = total ? `${Math.round((100 * got) / total)}%` : "";
   };
   const meta = await (await fetch("model/embed.json")).json();
   const emb = await fetchWithProgress("model/embed.bin", "词嵌入", prog);
   const onnx = await fetchWithProgress(`model/dragonfly.onnx?v=${MODEL_VER}`, "小鱼的大脑", prog);
-  $("load-text").textContent = "唤醒小鱼……";
+  $("load-text").textContent = "";
   let backend;
   [brain, backend] = await createBrain({ onnx, emb, meta });
-  $("backend").textContent = backend;
+  $("title").title = `推理：${backend}`;
   if (!load()) {
     st = newState();
     tank = newTank((Math.random() * 2 ** 31) >>> 0);
     W = brain.zeroW();
     rng = new Rng((Math.random() * 2 ** 31) >>> 0);
-    toast("点击鱼缸投喂饲料。小鱼天生认得饲料、海胆和鲨鱼，其他生物要靠自己去学");
+    toast("点击鱼缸投喂饲料");
   }
   renderer = new Renderer($("tank"), tank);
   const fit = () => document.documentElement.style.setProperty("--hdr", `${document.querySelector("header").offsetHeight}px`);
-  document.documentElement.style.setProperty("--aspect", tank.w / tank.h);
+  document.documentElement.style.setProperty("--aspect", $("tank").width / $("tank").height);
+  paintIcons(document);
   addEventListener("resize", fit);
   fit();
   if (new URLSearchParams(location.search).has("debug")) window.__game = { get tank() { return tank; }, renderer };

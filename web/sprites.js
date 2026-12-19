@@ -152,6 +152,25 @@ const HEART = [
 const DANGER = [
   "....r....", "...rrr...", "...rwr...", "..rrwrr..", "..rrwrr..", ".rrrwrrr.", ".rrrrrrr.", "rrrrwrrrr", "rrrrrrrrr",
 ];
+// UI icons (9x9).
+const COIN = [
+  "..yyyyy..", ".yoooooy.", "yoyyyyyoy", "yoyoooyoy", "yoyoooyoy", "yoyoooyoy", "yoyyyyyoy", ".yoooooy.", "..yyyyy..",
+];
+const BOLT = [
+  ".....yy..", "....yy...", "...yy....", "..yyyyy..", "....yy...", "...yy....", "..yy.....", ".yy......", ".........",
+];
+const QMARK = [
+  "..SSSSS..", ".SS...SS.", ".....SS..", "....SS...", "...SS....", "...SS....", ".........", "...SS....", "...SS....",
+];
+const MEH = [
+  ".........", ".........", ".........", ".........", ".SS.SS.SS", ".SS.SS.SS", ".........", ".........", ".........",
+];
+const CHECK = [
+  ".........", "........g", ".......gg", "......gg.", "g....gg..", "gg..gg...", ".gggg....", "..gg.....", ".........",
+];
+const EYE = [
+  ".........", "..wwwww..", ".wwcccww.", "wwckkkcww", "wwckwkcww", "wwckkkcww", ".wwcccww.", "..wwwww..", ".........",
+];
 const ALERT = [
   "...yyy...", "...yyy...", "...yyy...", "...yyy...", "....y....", ".........", "...yyy...", "...yyy...", ".........",
 ];
@@ -176,6 +195,12 @@ export const SPRITES = {
   heart: [HEART],
   danger: [DANGER],
   alert: [ALERT],
+  coin: [COIN],
+  bolt: [BOLT],
+  qmark: [QMARK],
+  meh: [MEH],
+  check: [CHECK],
+  eye: [EYE],
 };
 
 // Which way each sprite is drawn (-1 = facing left, 1 = right); the renderer flips to match motion.
@@ -206,26 +231,33 @@ export function spriteCanvas(name, frame = 0, flip = false) {
 }
 
 // Procedural rock for any footprint: seeded blobs, a highlight edge and a few neon moss pixels.
+// A shaded pixel stone filling its footprint: rounded corners, lit from above, a few moss patches.
 export function rockCanvas(w, h, seed) {
   const key = `rock/${w}x${h}/${seed}`;
   if (cache.has(key)) return cache.get(key);
-  const W = w * CELL, H = h * CELL;
+  const W = w * CELL, H = h * CELL, P = 2; // drawn in 2x2 blocks
   const cv = document.createElement("canvas");
   cv.width = W;
   cv.height = H;
   const g = cv.getContext("2d");
   let s = seed * 2654435761 >>> 0;
   const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const ex = Math.min(x, W - 1 - x), ey = Math.min(y, H - 1 - y);
-      const edge = Math.min(ex, ey);
-      if (edge < 2 && rnd() < 0.55 - edge * 0.2) continue; // ragged outline
-      const n = rnd();
-      g.fillStyle = y < 3 && edge >= 1 ? PALETTE.S : n < 0.15 ? PALETTE.k : n < 0.6 ? PALETTE.d : "#2a3042";
-      if (y < H / 2 && n > 0.985) g.fillStyle = PALETTE.g;
-      if (n > 0.995) g.fillStyle = PALETTE.c;
-      g.fillRect(x, y, 1, 1);
+  const shades = ["#2b2f3a", "#3f4553", "#565d6e", "#727a8c", "#959db0"];
+  const cols = W / P, rows = H / P, cut = Math.min(3, Math.floor(Math.min(cols, rows) / 3));
+  const inside = (i, j) => {
+    const dx = Math.max(0, cut - Math.min(i, cols - 1 - i)), dy = Math.max(0, cut - Math.min(j, rows - 1 - j));
+    return dx * dx + dy * dy <= cut * cut;
+  };
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      if (!inside(i, j)) continue;
+      let k = 3 - Math.floor((3 * j) / rows) + (rnd() < 0.25 ? -1 : 0);
+      if (!inside(i, j - 1)) k = 4; // lit top edge
+      if (!inside(i, j + 1) || !inside(i + 1, j)) k = 0; // shadowed bottom-right edge
+      else if (!inside(i - 1, j)) k = Math.min(4, k + 1);
+      g.fillStyle = shades[Math.max(0, Math.min(4, k))];
+      if (j < rows / 3 && k > 0 && rnd() < 0.12) g.fillStyle = rnd() < 0.5 ? "#3f8f4e" : "#5fb35f"; // moss
+      g.fillRect(i * P, j * P, P, P);
     }
   }
   cache.set(key, cv);

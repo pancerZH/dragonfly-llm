@@ -1,11 +1,24 @@
-// Pixel renderer: tank background, decor, creatures tweened between ticks, effects, and the
-// "fish-eye" overlay that shows the 9x9 window the model actually sees.
+// Pixel renderer: the aquarium (frame, lamp, glass, gravel, plants, air stone), creatures tweened
+// between ticks, effects, thought bubbles, and the "fish-eye" overlay of the 9x9 window the model sees.
 
 import { CELL, NATIVE_FACE, PALETTE, rockCanvas, spriteCanvas } from "./sprites.js";
 import { HALF, NOVEL_KEY, VIEW, keySpecies } from "./engine/world.js";
 import { SPECIES, TOK } from "./engine/species.js";
 
 const lerp = (a, b, t) => a + (b - a) * t;
+const FRAME = { side: 10, top: 18, bottom: 20 };
+// Filled pixel disc in 2-px steps, brightening what is under it.
+function glow(g, cx, cy, r, color, alpha) {
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  g.globalAlpha = alpha;
+  g.fillStyle = color;
+  for (let dy = -r; dy < r; dy += 2) {
+    const w = Math.round(Math.sqrt(r * r - (dy + 1) ** 2) / 2) * 2;
+    g.fillRect(Math.round(cx) - w, Math.round(cy) + dy, 2 * w, 2);
+  }
+  g.restore();
+} // aquarium frame around the water, in canvas pixels
 const ease = (t) => t * t * (3 - 2 * t);
 
 export class Renderer {
@@ -22,15 +35,29 @@ export class Renderer {
 
   setTank(tank) {
     this.tank = tank;
-    this.cv.width = tank.w * CELL;
-    this.cv.height = tank.h * CELL;
+    this.W = tank.w * CELL;
+    this.H = tank.h * CELL;
+    this.ox = FRAME.side;
+    this.oy = FRAME.top;
+    this.cv.width = this.W + 2 * FRAME.side;
+    this.cv.height = this.H + FRAME.top + FRAME.bottom;
     this.g.imageSmoothingEnabled = false;
     // Decor is drawn only: the sensor layer never sees it.
     let s = 12345;
     const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
     this.weeds = Array.from({ length: Math.floor(tank.w / 1.5) }, () => ({
-      x: rnd() * tank.w * CELL, h: 14 + rnd() * 30, ph: rnd() * 6, hue: rnd() < 0.5 ? PALETTE.G : PALETTE.T,
+      x: rnd() * this.W, h: 14 + rnd() * 30, ph: rnd() * 6, hue: rnd() < 0.5 ? PALETTE.G : PALETTE.T,
     }));
+    this.stone = { x: Math.floor(this.W * 0.86), y: this.H - 10 };
+    this.air = [];
+    this.gravel = makeGravel(this.W, rnd);
+    this.frame = makeFrame(this.W, this.H);
+  }
+
+  // Canvas pixel -> tank cell (or null outside the water).
+  cellAt(px, py) {
+    const c = Math.floor((px - this.ox) / CELL), r = Math.floor((py - this.oy) / CELL);
+    return r >= 0 && r < this.tank.h && c >= 0 && c < this.tank.w ? [r, c] : null;
   }
 
   // Where to draw something this frame. Each move tweens from where the sprite was last drawn, not
@@ -65,10 +92,10 @@ export class Renderer {
       this.thoughts.shift();
       return;
     }
-    const g = this.g, W = this.cv.width;
+    const g = this.g, W = this.W;
     const bw = 30, bh = 18;
     const s = Math.min(1, 0.6 + k * 8); // pop in
-    const bx = Math.round(Math.min(W - bw - 1, Math.max(1, fx + 8 - bw / 2))), by = Math.round(Math.max(1, fy - bh - 5));
+    const bx = Math.round(Math.min(W - bw - 1, Math.max(1, fx + 8 - bw / 2))), by = Math.round(Math.max(-FRAME.top + 1, fy - bh - 5));
     g.save();
     g.globalAlpha = k > 0.85 ? (1 - k) / 0.15 : 1;
     g.translate(bx + bw / 2, by + bh);
@@ -93,8 +120,14 @@ export class Renderer {
   }
 
   draw(now, alpha, { fishEye = false, view = null, octoFriendly = true } = {}) {
-    const g = this.g, tank = this.tank, W = this.cv.width, H = this.cv.height;
+    const g = this.g, tank = this.tank, W = this.W, H = this.H;
     const a = ease(Math.min(1, Math.max(0, alpha)));
+    g.clearRect(0, 0, this.cv.width, this.cv.height);
+    g.save();
+    g.translate(this.ox, this.oy);
+    g.beginPath();
+    g.rect(0, 0, W, H);
+    g.clip();
     this.frameNo = (this.frameNo || 0) + 1;
     if (tank.t !== this.lastT) {
       // a new tick: every tween restarts from the position drawn last frame
@@ -105,30 +138,28 @@ export class Renderer {
       }
     }
 
-    // water
+    // water, with the lamp's glow from above and slow light shafts
     const grd = g.createLinearGradient(0, 0, 0, H);
-    grd.addColorStop(0, "#06203a");
-    grd.addColorStop(1, "#020812");
+    grd.addColorStop(0, "#14607e");
+    grd.addColorStop(0.5, "#0b3a56");
+    grd.addColorStop(1, "#06223a");
     g.fillStyle = grd;
     g.fillRect(0, 0, W, H);
-    // light shafts
-    g.globalAlpha = 0.05;
-    g.fillStyle = PALETTE.c;
-    for (let i = 0; i < 5; i++) {
-      const x = ((i * 157 + now * 0.01) % (W + 200)) - 100;
+    g.fillStyle = "#fff2c0";
+    for (let i = 0; i < 6; i++) {
+      g.globalAlpha = 0.035 + 0.015 * Math.sin(now * 0.0007 + i * 1.7);
+      const x = ((i * 131 + now * 0.006) % (W + 160)) - 40;
       g.beginPath();
-      g.moveTo(x, 0); g.lineTo(x + 40, 0); g.lineTo(x - 60, H); g.lineTo(x - 120, H);
+      g.moveTo(x, 0); g.lineTo(x + 28, 0); g.lineTo(x - 30, H); g.lineTo(x - 70, H);
       g.fill();
     }
-    // neon cell grid
+    g.globalAlpha = 0.12;
+    g.fillRect(0, 0, W, 2); // surface line
     g.globalAlpha = 0.06;
-    g.fillStyle = PALETTE.c;
-    for (let x = 0; x <= W; x += CELL) g.fillRect(x, 0, 1, H);
-    for (let y = 0; y <= H; y += CELL) g.fillRect(0, y, W, 1);
+    for (let x = 0; x < W; x += 8) g.fillRect(x + Math.round(Math.sin(now * 0.003 + x) * 2), 3, 4, 1);
     g.globalAlpha = 1;
-    // sand + weeds
-    g.fillStyle = "#1c1a2a";
-    g.fillRect(0, H - 5, W, 5);
+    // gravel, plants, air stone
+    g.drawImage(this.gravel, 0, H - this.gravel.height);
     for (const wd of this.weeds) {
       for (let y = 0; y < wd.h; y += 2) {
         const sway = Math.sin(now * 0.002 + wd.ph + y * 0.15) * (y / wd.h) * 4;
@@ -136,6 +167,15 @@ export class Renderer {
         g.fillRect(Math.round(wd.x + sway), H - 5 - y, 2, 2);
       }
     }
+
+    g.fillStyle = "#5b6275";
+    g.fillRect(this.stone.x - 4, this.stone.y, 10, 5);
+    g.fillStyle = "#7d859a";
+    g.fillRect(this.stone.x - 3, this.stone.y, 8, 1);
+    if (Math.random() < 0.35) this.air.push({ x: this.stone.x + (Math.random() * 4 - 2), y: this.stone.y, v: 0.5 + Math.random() * 0.4, s: Math.random() < 0.3 ? 3 : 2 });
+    this.air = this.air.filter((b) => (b.y -= b.v) > 2);
+    g.fillStyle = "rgba(200,240,255,0.55)";
+    for (const b of this.air) g.fillRect(Math.round(b.x + Math.sin(b.y * 0.15) * 2), Math.round(b.y), b.s, b.s);
 
     // entities
     for (const e of tank.ents.values()) {
@@ -156,13 +196,13 @@ export class Renderer {
     if (tank.ents.size) {
       for (const e of tank.ents.values()) {
         if (e.sp !== "lantern") continue;
-        const p = this.vis.get(e.id), x = p.x * CELL, y = p.y * CELL;
-        g.globalAlpha = 0.18 + 0.08 * Math.sin(now * 0.005 + e.id);
-        g.fillStyle = PALETTE.l;
-        g.beginPath();
-        g.arc(x + 3, y + 2, 6, 0, Math.PI * 2);
-        g.fill();
-        g.globalAlpha = 1;
+        // centred on the lure tip, which sits near the sprite's top front corner
+        const p = this.vis.get(e.id), sw = spriteCanvas("lantern").width;
+        const flip = e.face !== NATIVE_FACE.lantern;
+        const x = p.x * CELL + (flip ? sw - 3 : 3), y = p.y * CELL + 2 + Math.round(Math.sin(now * 0.004 + e.id));
+        const a = 0.2 + 0.08 * Math.sin(now * 0.005 + e.id);
+        glow(g, x, y, 6, PALETTE.l, a);
+        glow(g, x, y, 2, PALETTE.l, a);
       }
     }
 
@@ -172,12 +212,7 @@ export class Renderer {
     const fp = this.place("fish", f.pr, f.pc, f.r, f.c, a);
     const fx = fp.x * CELL, fy = fp.y * CELL + Math.round(Math.sin(now * 0.006));
     if (f.alive) {
-      g.globalAlpha = 0.25;
-      g.fillStyle = PALETTE.c;
-      g.beginPath();
-      g.arc(fx + 8, fy + 8, 11, 0, Math.PI * 2);
-      g.fill();
-      g.globalAlpha = 1;
+      glow(g, fx + 8, fy + 8, 10, PALETTE.C, 0.22);
       g.drawImage(spriteCanvas("fish", Math.floor(now / 220), this.facing !== NATIVE_FACE.fish), Math.round(fx), Math.round(fy));
     }
 
@@ -188,7 +223,6 @@ export class Renderer {
     for (const b of this.bubbles) g.fillRect(Math.round(b.x + Math.sin(b.y * 0.2)), Math.round(b.y), 2, 2);
 
     if (fishEye && view) this.drawFishEye(fx, fy, view, now);
-    if (f.alive) this.drawThought(fx, fy, now);
 
     // effects
     this.effects = this.effects.filter((e) => now - e.t0 < (e.life || 1200));
@@ -216,6 +250,16 @@ export class Renderer {
       }
       g.globalAlpha = 1;
     }
+    g.restore();
+
+    // frame and glass on top, then the thought bubble (may overlap the lid)
+    g.drawImage(this.frame, 0, 0);
+    if (f.alive) {
+      g.save();
+      g.translate(this.ox, this.oy);
+      this.drawThought(fx, fy, now);
+      g.restore();
+    }
   }
 
   // Outline of the 9x9 window and a tint for each cell by what the model receives there.
@@ -239,6 +283,69 @@ export class Renderer {
     g.setLineDash([]);
     g.globalAlpha = 1;
   }
+}
+
+// Gravel band along the bottom of the tank.
+function makeGravel(W, rnd) {
+  const cv = document.createElement("canvas");
+  cv.width = W;
+  cv.height = 8;
+  const g = cv.getContext("2d");
+  const cols = ["#c9a66b", "#8c6d46", "#e2cfa0", "#5b4a38", "#a3896a", "#6f7c8c"];
+  g.fillStyle = "#5b4a38";
+  g.fillRect(0, 3, W, 5);
+  for (let x = 0; x < W; x += 2) {
+    const h = 2 + Math.floor(rnd() * 3);
+    g.fillStyle = cols[Math.floor(rnd() * cols.length)];
+    g.fillRect(x, 8 - h - Math.floor(rnd() * 3), 2 + Math.floor(rnd() * 2), h);
+  }
+  return cv;
+}
+
+// The aquarium around the water: lid with a lamp strip, metal rims, glass edges and reflections,
+// and a wooden stand. The water window is left transparent.
+function makeFrame(W, H) {
+  const { side, top, bottom } = FRAME;
+  const cv = document.createElement("canvas");
+  cv.width = W + 2 * side;
+  cv.height = H + top + bottom;
+  const g = cv.getContext("2d");
+  const CW = cv.width, CH = cv.height;
+  const rect = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+  // metal body
+  rect(0, 0, CW, CH, "#1b2133");
+  // lid
+  rect(2, 0, CW - 4, 2, "#3e4a68");
+  rect(0, 2, CW, 8, "#262e45");
+  rect(0, 9, CW, 1, "#11151f");
+  // lamp strip under the lid
+  rect(side + 6, 10, W - 12, 3, "#fff1b8");
+  rect(side + 6, 13, W - 12, 1, "#e0c878");
+  rect(side + 2, 10, 4, 3, "#3e4a68");
+  rect(side + W - 6, 10, 4, 3, "#3e4a68");
+  // top rim
+  rect(0, top - 4, CW, 4, "#2c3550");
+  rect(0, top - 4, CW, 1, "#46557a");
+  // side posts with a highlight
+  rect(2, top, 2, H, "#3a4562");
+  rect(CW - 4, top, 2, H, "#11151f");
+  // bottom rim and wooden stand
+  rect(0, top + H, CW, 4, "#2c3550");
+  rect(0, top + H, CW, 1, "#46557a");
+  rect(0, top + H + 4, CW, bottom - 4, "#6b4428");
+  rect(0, top + H + 4, CW, 1, "#8a5a36");
+  for (let x = 24; x < CW; x += 48) rect(x, top + H + 6, 1, bottom - 7, "#4e301b");
+  rect(0, CH - 2, CW, 2, "#3c2616");
+  // water window, glass edges and two reflection streaks
+  g.clearRect(side, top, W, H);
+  g.fillStyle = "rgba(170,230,255,0.35)";
+  g.fillRect(side, top, 1, H);
+  g.fillRect(side + W - 1, top, 1, H);
+  g.fillStyle = "rgba(255,255,255,0.06)";
+  for (const [x0, w] of [[0.08, 10], [0.14, 4], [0.62, 6]]) {
+    for (let y = 0; y < H; y += 2) g.fillRect(side + Math.round(W * x0 + (H - y) * 0.35), top + y, w, 2);
+  }
+  return cv;
 }
 
 // Colour of a sensor key: innate tokens fixed, novel species a stable hue from their index.
