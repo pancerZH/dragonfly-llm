@@ -56,7 +56,7 @@ jobs:
       - name: Assemble site
         run: |
           mkdir _site
-          cp -r web/index.html web/app.js web/render.js web/sprites.js web/engine web/vendor web/model _site/
+          cp -r web/index.html web/favicon.svg web/app.js web/render.js web/sprites.js web/engine web/vendor web/model _site/
           touch _site/.nojekyll
 
       - uses: actions/configure-pages@v6
