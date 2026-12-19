@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -21,7 +22,7 @@ QUIET = ("neutral", "distract")
 class Encoder:
     def __init__(self, tok, device, cands):
         self.tok, self.device = tok, device
-        self.cands = {k: [tok.encode(w)[0] for w in ws] for k, ws in cands.items()}
+        self.cands = {k: [tok(w, add_special_tokens=False)["input_ids"][0] for w in ws] for k, ws in cands.items()}
         self.n_cand = max(len(v) for v in self.cands.values())
 
     def batch(self, steps):
@@ -64,7 +65,7 @@ def lm_kl(agent, b, h_mod, W=None, n_pos=4):
     rows = torch.arange(B, device=pos.device)[:, None]
     with torch.no_grad():
         if W is None:
-            h_ref = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"], use_cache=False).last_hidden_state
+            h_ref = agent.base_hidden(b["ids"], b["mask"])
         else:
             h_ref = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], torch.zeros_like(b["state"]),
                                W.detach(), write=False, return_hidden=True)[3]
@@ -114,7 +115,7 @@ def main():
     ap.add_argument("--min_cast", type=int, default=2, help="village: fewest villagers in a life")
     ap.add_argument("--drive_dropout", type=float, default=0.0,
                     help="village: chance that a step's drives rest at 0 (all, and each one alone)")
-    ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster; linear-attention bases stay eager)")
+    ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster on Qwen3; on Qwen3.5 it mainly saves memory for bigger batches)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -132,14 +133,15 @@ def main():
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
-    text_cfg = getattr(agent.lm.config, "text_config", agent.lm.config)
-    if "linear_attention" in (getattr(text_cfg, "layer_types", None) or []):
-        args.no_compile = True  # Qwen3.5: compiling around the FLA kernels hangs; they are launch-bound anyway
     if not args.no_compile:
         import torch._inductor.config as inductor_config
 
         inductor_config.emulate_precision_casts = True  # else bf16 gradients of the read are ~3x noisier
-        agent.lm.model.compile(dynamic=True)
+        modeling = sys.modules[type(agent.lm).__module__]
+        for fn in ("torch_chunk_gated_delta_rule", "causal_conv1d_fn"):  # Triton/CUDA kernels: tracing into them hangs
+            if hasattr(modeling, fn):
+                setattr(modeling, fn, torch.compiler.disable(getattr(modeling, fn)))
+        agent.body.compile(dynamic=True)
     enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
     opt = torch.optim.AdamW(agent.trainable_parameters(), lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(

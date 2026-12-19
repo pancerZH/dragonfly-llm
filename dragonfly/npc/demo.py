@@ -38,11 +38,11 @@ def live(agent, tok, sentences, state):
 def generate(agent, tok, prompt, state, W, n_tokens=12):
     ids = tok(prompt, return_tensors="pt").input_ids.cuda()
     for _ in range(n_tokens):
-        x0 = agent.lm.get_input_embeddings()(ids)
+        x0, extra = agent.embed(ids)
         x = x0 + (torch.bmm(F.normalize(x0.float(), dim=-1), W) @ agent.v_concept).to(x0.dtype)
         agent._ctx = {"write": False, "state": state}
         try:
-            h = agent.lm.model(inputs_embeds=x, use_cache=False).last_hidden_state[:, -1]
+            h = agent.body(inputs_embeds=x, use_cache=False, **extra).last_hidden_state[:, -1]
         finally:
             agent._ctx = None
         nxt = agent.lm.lm_head(h).argmax(-1, keepdim=True)

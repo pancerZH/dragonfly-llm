@@ -123,7 +123,7 @@ def identity_check(agent, enc, rng):
     with torch.no_grad():
         lg, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"] * 0,
                               agent.init_W(len(steps), enc.device), write=False)
-        h = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"]).last_hidden_state
+        h = agent.base_hidden(b["ids"], b["mask"])
         h = h[torch.arange(len(steps), device=h.device), b["last_idx"]]
         ref = torch.einsum("bd,bcd->bc", h.float(), agent.lm.get_output_embeddings().weight[b["cand_ids"]].float())
     return float((lg - ref).abs().max())

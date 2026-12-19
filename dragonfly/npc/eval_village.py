@@ -170,7 +170,7 @@ def lm_kl_report(agent, enc, rng, cap_lists):
         b = enc.batch(steps)
         _, _, _, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wmem, write=False,
                                 return_hidden=True)
-        h_ref = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"]).last_hidden_state
+        h_ref = agent.base_hidden(b["ids"], b["mask"])
         ref = F.log_softmax(agent.lm.lm_head(h_ref).float(), -1)
         mod = F.log_softmax(agent.lm.lm_head(h).float(), -1)
         kl = (ref.exp() * (ref - mod)).sum(-1)
@@ -246,7 +246,7 @@ def main():
     with torch.no_grad():
         lg, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"],
                               agent.init_W(len(steps), "cuda"), write=False)
-        h = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"]).last_hidden_state
+        h = agent.base_hidden(b["ids"], b["mask"])
         h = h[torch.arange(len(steps), device="cuda"), b["last_idx"]]
         ref = torch.einsum("bd,bcd->bc", h.float(), agent.lm.get_output_embeddings().weight[b["cand_ids"]].float())
     res["V7_identity_max_abs"] = float((lg - ref).abs().max())

@@ -15,6 +15,7 @@ With `W = 0` and `s = s_0` the output is bit-identical to the plain LM.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import asdict, dataclass
 
 import torch
@@ -83,6 +84,25 @@ class NormedStateMatrix(nn.Module):
         return (h.float() + torch.einsum("bmtr,mdr->btd", proj, self.L)).to(h.dtype)
 
 
+def _torch_causal_conv1d_fn(hidden_states, weight, bias=None, activation=None, **kwargs):
+    """Depthwise causal conv (B, C, T) -> (B, C, T): the plain-torch path the hub kernels fall back to."""
+    T, k = hidden_states.size(-1), weight.size(-1)
+    out = F.conv1d(hidden_states.to(weight.dtype), weight[:, None], bias, padding=k - 1, groups=weight.size(0))[..., :T]
+    if activation is not None:
+        from transformers.activations import ACT2FN
+
+        out = ACT2FN[activation](out)
+    return out.to(hidden_states.dtype)
+
+
+def use_torch_conv_if_wide(lm):
+    """The causal-conv1d CUDA kernel takes widths 2-4 only (LFM3 uses 7): fall back to plain torch there."""
+    modeling = sys.modules[type(lm).__module__]
+    if hasattr(modeling, "causal_conv1d_fn") and any(
+            isinstance(m, nn.Conv1d) and m.kernel_size[0] > 4 for m in lm.modules()):
+        modeling.causal_conv1d_fn = _torch_causal_conv1d_fn
+
+
 class NPCAgent(nn.Module):
     """Frozen causal LM + `W_fast` + causal write head + `M_phys`."""
 
@@ -94,7 +114,16 @@ class NPCAgent(nn.Module):
         self.lm = lm if lm is not None else AutoModelForCausalLM.from_pretrained(cfg.model_name, dtype=dtype)
         self.lm.requires_grad_(False)
         self.lm.eval()
-        d = self.lm.config.hidden_size
+        for tower in ("vision_tower", "audio_tower", "embed_vision", "embed_audio"):  # multimodal wrappers: text only
+            if tower in self.lm.model._modules:
+                self.lm.model._modules[tower] = None
+        # Per-layer embeddings (Gemma 4): a big token lookup table, kept off the module tree so it stays on the CPU
+        self._ple = []
+        if getattr(self.body, "hidden_size_per_layer_input", 0):
+            self._ple.append(self.body.embed_tokens_per_layer)
+            del self.body.embed_tokens_per_layer
+        use_torch_conv_if_wide(self.lm)
+        d = getattr(self.lm.config, "text_config", self.lm.config).hidden_size
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
         self.write_head = CausalWriteHead(d, cfg.concept_dim)
@@ -102,7 +131,27 @@ class NPCAgent(nn.Module):
             d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
         )
         self._ctx: dict | None = None
-        self.lm.model.layers[cfg.split_layer].register_forward_hook(self._split_hook)
+        self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
+
+    @property
+    def body(self) -> nn.Module:
+        """The text decoder stack (inside a multimodal wrapper if there is one)."""
+        return getattr(self.lm.model, "language_model", self.lm.model)
+
+    def embed(self, ids):
+        """Input embeddings, and the extra inputs the decoder needs besides them (Gemma 4 per-layer embeddings)."""
+        x0 = self.lm.get_input_embeddings()(ids)
+        if not self._ple:
+            return x0, {}
+        table, body = self._ple[0], self.body
+        ple = table(ids.to(table.weight.device)).to(ids.device)
+        return x0, {"per_layer_inputs": ple.reshape(*ids.shape, body.config.num_hidden_layers,
+                                                    body.hidden_size_per_layer_input)}
+
+    def base_hidden(self, ids, mask):
+        """Final hidden states of the plain frozen LM."""
+        x0, extra = self.embed(ids)
+        return self.body(inputs_embeds=x0, attention_mask=mask, use_cache=False, **extra).last_hidden_state
 
     def trainable_parameters(self):
         return [p for n, p in self.named_parameters() if not n.startswith("lm.")]
@@ -130,7 +179,7 @@ class NPCAgent(nn.Module):
         """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
         (and the final hidden states of every position when `return_hidden`). `read_keep` (B, T) scales
         the memory read per token (diagnostics: read only at the name, or everywhere but there)."""
-        x0 = self.lm.get_input_embeddings()(ids)
+        x0, extra = self.embed(ids)
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
         read = torch.bmm(u, W) @ self.v_concept
         if read_keep is not None:
@@ -139,7 +188,7 @@ class NPCAgent(nn.Module):
         self._ctx = {"x0": x0, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state,
                      "write": write, "W_next": W, "g_raw": None}
         try:
-            out = self.lm.model(inputs_embeds=x, attention_mask=mask, use_cache=False)
+            out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:
             ctx, self._ctx = self._ctx, None
         h = out.last_hidden_state[torch.arange(ids.size(0), device=ids.device), last_idx]
