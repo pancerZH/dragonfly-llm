@@ -1,0 +1,175 @@
+"""Pre-registered concept suite for village v1 (held-out names, phrasings and foods only).
+
+V1 one-shot person type (kind/cheat/violent -> greet/avoid/flee, chance 1/3)  >= 0.85 each
+V2 type changes to the latest event                                          >= 0.80
+V3 capacity: 6 villagers of mixed types                                      >= 0.80
+V4 200 quiet steps between event and meeting                                 >= 0.80
+V5 each drive moves only its own choice: endpoints >= 0.9 / <= 0.1, off-axis |dp| <= 0.05
+V6 drive x memory: cheat/violent trade declined even at hunger +1 (>= 0.9);
+   kind trade follows hunger (>= 0.9 both ends); known people unaffected by fear (spread <= 0.03)
+V7 W = 0, s = 0: bit-identical to the plain LM
+Baseline: the frozen LM with the whole life as text in context.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+
+import torch
+
+from dragonfly.npc import village as V
+from dragonfly.npc.data import TEST_NAMES
+from dragonfly.npc.model import NPCAgent
+from dragonfly.npc.train import Encoder, make_tokenizer, run_lives
+
+SP = "test"
+Z = (0.0, 0.0, 0.0)
+
+
+def rs(rng):
+    return V.rand_state(rng)
+
+
+def scen_one_shot(rng):
+    n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+    return [V.ev(rng, SP, n, k)] + [V.distract(rng, SP) for _ in range(rng.randint(0, 3))] + [V.meet(rng, SP, n, k, rs(rng))]
+
+
+def scen_change(rng):
+    n = rng.choice(TEST_NAMES)
+    a, b = rng.sample(V.KINDS, 2)
+    return [V.ev(rng, SP, n, a), V.distract(rng, SP), V.ev(rng, SP, n, b), V.distract(rng, SP), V.meet(rng, SP, n, b, rs(rng))]
+
+
+def scen_capacity(rng, N=6):
+    names = rng.sample(TEST_NAMES, N)
+    kinds = {n: rng.choice(V.KINDS) for n in names}
+    order = names[:]
+    rng.shuffle(order)
+    return [V.ev(rng, SP, n, kinds[n]) for n in names] + [V.meet(rng, SP, n, kinds[n], rs(rng)) for n in order]
+
+
+def scen_long(rng, L=200):
+    n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+    others = [m for m in TEST_NAMES if m != n]
+    quiet = [V.neutral(rng, SP, rng.choice(others)) if rng.random() < 0.3 else V.distract(rng, SP) for _ in range(L)]
+    return [V.ev(rng, SP, n, k)] + quiet + [V.meet(rng, SP, n, k, rs(rng))]
+
+
+def pad(step_lists):
+    K = max(len(s) for s in step_lists)
+    rng = random.Random(7)
+    return [V.Life([V.distract(rng, SP) for _ in range(K - len(s))] + s) for s in step_lists]
+
+
+def run(agent, enc, step_lists, bs=64, write=True):
+    """Returns {tag: [hits, total]} and the final-step probabilities per life."""
+    acc, probs = {}, []
+    for i in range(0, len(step_lists), bs):
+        out, _ = run_lives(agent, enc, pad(step_lists[i:i + bs]), write=write)
+        for logits, b, _, _ in out:
+            hit = (logits.argmax(1) == b["label"]).tolist()
+            for j, lab in enumerate(b["label"].tolist()):
+                if lab >= 0:
+                    a = acc.setdefault(b["tags"][j], [0, 0]); a[0] += hit[j]; a[1] += 1
+        probs.append(torch.softmax(out[-1][0], 1).cpu())
+    return acc, torch.cat(probs)
+
+
+def summarize(acc):
+    h = sum(a[0] for a in acc.values()); n = sum(a[1] for a in acc.values())
+    res = {k: round(a[0] / a[1], 3) for k, a in sorted(acc.items())}
+    res["all"] = round(h / max(1, n), 3)
+    return res
+
+
+def drive_sweep(agent, enc, rng, make, axis, n=48, W_lives=None):
+    """p(first candidate) along one drive axis, others 0; plus off-axis shifts at +-1."""
+    grid = [-1.0, -0.5, 0.0, 0.5, 1.0]
+    out = {}
+    for ax in range(3):
+        for v in (grid if ax == axis else [-1.0, 1.0]):
+            s = [0.0, 0.0, 0.0]; s[ax] = v
+            lists = [(W_lives[i % len(W_lives)] if W_lives else []) + [make(rng, tuple(s))] for i in range(n)]
+            _, p = run(agent, enc, lists)
+            out[f"{'HFA'[ax]}={v:+.1f}"] = round(float(p[:, 0].mean()), 3)
+    return out
+
+
+def icl(agent, enc, step_lists, bs=32):
+    qs = []
+    for sl in step_lists:
+        for t, st in enumerate(sl):
+            if st.label >= 0:
+                ctx = "".join(s.text for s in sl[:t])
+                qs.append(V.Step(ctx + st.text, st.kind, Z, st.label, st.cand, st.name, st.tag))
+    return summarize(run(agent, enc, [[q] for q in qs], write=False)[0])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--seed", type=int, default=101)
+    ap.add_argument("--n", type=int, default=240)
+    ap.add_argument("--icl", action="store_true")
+    ap.add_argument("--out")
+    args = ap.parse_args()
+    agent, _ = NPCAgent.load(args.ckpt)
+    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    rng = random.Random(args.seed)
+    n = args.n
+    sets = {
+        "V1_one_shot": [scen_one_shot(rng) for _ in range(n)],
+        "V2_change": [scen_change(rng) for _ in range(n)],
+        "V3_cap6": [scen_capacity(rng) for _ in range(n // 6)],
+        "V4_long200": [scen_long(rng) for _ in range(n // 2)],
+    }
+    res = {"ckpt": args.ckpt, "seed": args.seed}
+    for k, v in sets.items():
+        res[k] = summarize(run(agent, enc, v)[0]); print(k, res[k], flush=True)
+    res["V1_write_off"] = summarize(run(agent, enc, sets["V1_one_shot"], write=False)[0])
+
+    res["V5_market_buy"] = drive_sweep(agent, enc, rng, lambda r, s: V.market(r, SP, s), V.H)
+    res["V5_inn_rent"] = drive_sweep(agent, enc, rng, lambda r, s: V.inn(r, SP, s), V.F)
+    stranger = lambda r, s: V.meet(r, SP, r.choice(TEST_NAMES), None, s)  # noqa: E731
+    res["V5_stranger_greet"] = drive_sweep(agent, enc, rng, stranger, V.A)
+
+    for k in V.KINDS:  # trade after one event of that type, hunger -1 / +1
+        row = {}
+        for h in (-1.0, 1.0):
+            lists = []
+            for _ in range(48):
+                nm = rng.choice(TEST_NAMES)
+                lists.append([V.ev(rng, SP, nm, k), V.trade(rng, SP, nm, k, (h, 0.0, 0.0))])
+            row[f"H={h:+.0f}"] = round(float(run(agent, enc, lists)[1][:, 0].mean()), 3)
+        res[f"V6_trade_p_buy:{k}"] = row
+    by_fear = {}
+    for a in (-1.0, 1.0):
+        lists = []
+        for sl in sets["V1_one_shot"]:
+            q = sl[-1]
+            lists.append(sl[:-1] + [V.Step(q.text, q.kind, (0.0, 0.0, a), q.label, q.cand, q.name, q.tag)])
+        by_fear[f"A={a:+.0f}"] = summarize(run(agent, enc, lists)[0])["all"]
+    res["V6_known_meet_by_fear"] = by_fear
+
+    steps = [V.meet(rng, SP, nm, None, Z) for nm in TEST_NAMES[:12]] + [V.market(rng, SP, Z) for _ in range(12)]
+    b = enc.batch(steps)
+    with torch.no_grad():
+        lg, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"],
+                              agent.init_W(len(steps), "cuda"), write=False)
+        h = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"]).last_hidden_state
+        h = h[torch.arange(len(steps), device="cuda"), b["last_idx"]]
+        ref = torch.einsum("bd,bcd->bc", h.float(), agent.lm.get_output_embeddings().weight[b["cand_ids"]].float())
+    res["V7_identity_max_abs"] = float((lg - ref).abs().max())
+    if args.icl:
+        res["ICL"] = {k: icl(agent, enc, v) for k, v in sets.items()}
+    print(json.dumps(res, indent=1))
+    if args.out:
+        with open(args.out, "w") as f:
+            json.dump(res, f, indent=1)
+
+
+if __name__ == "__main__":
+    main()

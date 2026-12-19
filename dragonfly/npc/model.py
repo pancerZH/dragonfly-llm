@@ -1,0 +1,154 @@
+"""Dragonfly's two lifetime matrices on a frozen pretrained causal LM.
+
+The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only these train:
+  - `W_fast ∈ R^(d × k)`, read at the embedding layer with the token's own embedding as key:
+        `x <- x + (u @ W_t) @ V_concept`,  `u = normalize(x0)`
+  - a causal write head at `split_layer`. A causal LM's token cannot see the words after it,
+    so the written value comes from the sentence's last token; key and gate stay per token:
+        `v = v_raw(h_last) / sqrt(1 + ||v_raw||^2)`
+        `g_raw_j = sigmoid(gate_tok(h_j) + gate_sent(h_last))`,  `g = g_raw / max(1, sum_j g_raw)`
+        `W_{t+1} = W_t + sum_j g_j u_j (v - u_j^T W_t)^T`
+  - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
+    huge outlier activations):  `h <- h + sum_m c_m(s) ((rms(h) @ R_m) @ L_m^T)`, `c(s_0) = 0`.
+With `W = 0` and `s = s_0` the output is bit-identical to the plain LM.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+@dataclass
+class NPCConfig:
+    model_name: str = "Qwen/Qwen3-0.6B-Base"
+    split_layer: int = 8
+    concept_dim: int = 8
+    state_dim: int = 1
+    state_channels: int = 2
+    state_rank: int = 8
+    state_hidden: int = 16
+
+
+class CausalWriteHead(nn.Module):
+    def __init__(self, d_model: int, concept_dim: int):
+        super().__init__()
+        self.d_model = d_model
+        self.v_proj = nn.Linear(d_model, concept_dim)
+        self.gate_tok = nn.Linear(d_model, 1)
+        self.gate_sent = nn.Linear(d_model, 1, bias=False)
+        for lin in (self.v_proj, self.gate_tok, self.gate_sent):
+            nn.init.normal_(lin.weight, std=0.02)
+        nn.init.zeros_(self.v_proj.bias)
+        nn.init.constant_(self.gate_tok.bias, -1.5)
+
+    def write(self, h, x0, mask, last_idx, W):
+        hf = F.rms_norm(h.float(), (self.d_model,))
+        h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
+        u = F.normalize(x0.float(), dim=-1, eps=1e-6)
+        v_raw = self.v_proj(h_last)
+        v = (v_raw * torch.rsqrt(1.0 + (v_raw * v_raw).sum(-1, keepdim=True)))[:, None, :]
+        g_raw = torch.sigmoid(self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]) * mask[..., None]
+        g = g_raw / g_raw.sum(dim=1, keepdim=True).clamp_min(1.0)
+        err = v - torch.bmm(u, W)
+        dW = torch.bmm(u.transpose(1, 2), g * err)
+        return W + dW, g_raw.squeeze(-1)
+
+
+class NormedStateMatrix(nn.Module):
+    def __init__(self, d_model: int, state_dim: int, channels: int, rank: int, hidden: int):
+        super().__init__()
+        self.d_model = d_model
+        self.phi = nn.Sequential(
+            nn.Linear(state_dim, hidden, bias=False), nn.SiLU(), nn.Linear(hidden, channels, bias=False)
+        )
+        self.register_buffer("s0", torch.zeros(1, state_dim))
+        self.R = nn.Parameter(torch.randn(channels, d_model, rank) * d_model**-0.5)
+        self.L = nn.Parameter(torch.randn(channels, d_model, rank) * 0.01)
+
+    def coeffs(self, state):
+        s = state.float()
+        if s.ndim == 1:
+            s = s[:, None]
+        return self.phi(s - self.s0)
+
+    def forward(self, h, state):
+        c = self.coeffs(state)
+        hn = F.rms_norm(h.float(), (self.d_model,))
+        proj = torch.einsum("btd,mdr->bmtr", hn, self.R) * c[:, :, None, None]
+        return (h.float() + torch.einsum("bmtr,mdr->btd", proj, self.L)).to(h.dtype)
+
+
+class NPCAgent(nn.Module):
+    """Frozen causal LM + `W_fast` + causal write head + `M_phys`."""
+
+    def __init__(self, cfg: NPCConfig, lm: nn.Module | None = None, dtype=torch.bfloat16):
+        super().__init__()
+        from transformers import AutoModelForCausalLM
+
+        self.cfg = cfg
+        self.lm = lm if lm is not None else AutoModelForCausalLM.from_pretrained(cfg.model_name, dtype=dtype)
+        self.lm.requires_grad_(False)
+        self.lm.eval()
+        d = self.lm.config.hidden_size
+        self.d_model = d
+        self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
+        self.write_head = CausalWriteHead(d, cfg.concept_dim)
+        self.state_matrix = NormedStateMatrix(
+            d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
+        )
+        self._ctx: dict | None = None
+        self.lm.model.layers[cfg.split_layer].register_forward_hook(self._split_hook)
+
+    def trainable_parameters(self):
+        return [p for n, p in self.named_parameters() if not n.startswith("lm.")]
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        self.lm.eval()
+        return self
+
+    def init_W(self, batch_size: int, device) -> torch.Tensor:
+        return torch.zeros(batch_size, self.d_model, self.cfg.concept_dim, device=device)
+
+    def _split_hook(self, module, args, output):
+        ctx = self._ctx
+        if ctx is None:
+            return output
+        h = output[0] if isinstance(output, tuple) else output
+        if ctx["write"]:
+            ctx["W_next"], ctx["g_raw"] = self.write_head.write(h, ctx["x0"], ctx["mask"], ctx["last_idx"], ctx["W"])
+        h = self.state_matrix(h, ctx["state"])
+        return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
+
+    def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True):
+        """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`."""
+        x0 = self.lm.get_input_embeddings()(ids)
+        u = F.normalize(x0.float(), dim=-1, eps=1e-6)
+        x = x0 + (torch.bmm(u, W) @ self.v_concept).to(x0.dtype)
+        self._ctx = {"x0": x0, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state,
+                     "write": write, "W_next": W, "g_raw": None}
+        try:
+            out = self.lm.model(inputs_embeds=x, attention_mask=mask, use_cache=False)
+        finally:
+            ctx, self._ctx = self._ctx, None
+        h = out.last_hidden_state[torch.arange(ids.size(0), device=ids.device), last_idx]
+        head = self.lm.get_output_embeddings().weight[cand_ids]  # (B, n_cand, d)
+        logits = torch.einsum("bd,bcd->bc", h.float(), head.float())
+        return logits, ctx["W_next"], ctx["g_raw"]
+
+    def heads_state_dict(self):
+        return {k: v.detach().cpu() for k, v in self.state_dict().items() if not k.startswith("lm.")}
+
+    def save(self, path, meta=None):
+        torch.save({"cfg": asdict(self.cfg), "heads": self.heads_state_dict(), "meta": meta or {}}, path)
+
+    @classmethod
+    def load(cls, path, device="cuda"):
+        blob = torch.load(path, map_location="cpu", weights_only=False)
+        agent = cls(NPCConfig(**blob["cfg"])).to(device)
+        agent.load_state_dict(blob["heads"], strict=False)
+        return agent, blob.get("meta", {})

@@ -1,0 +1,139 @@
+"""Train `W_fast` heads and `M_phys` on a frozen causal LM with K-step BPTT over NPC lives."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import time
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+from dragonfly.core import metabolic_write_weight
+import importlib
+from dragonfly.npc.model import NPCAgent, NPCConfig
+
+QUIET = ("neutral", "distract")
+
+
+class Encoder:
+    def __init__(self, tok, device, cands):
+        self.tok, self.device = tok, device
+        self.cands = {k: [tok.encode(w)[0] for w in ws] for k, ws in cands.items()}
+        self.n_cand = max(len(v) for v in self.cands.values())
+
+    def batch(self, steps):
+        enc = self.tok([s.text for s in steps], return_tensors="pt", padding=True)
+        mask = enc["attention_mask"].to(self.device)
+        cand = [self.cands[s.cand] for s in steps]
+        state = [s.state if isinstance(s.state, tuple) else (s.state,) for s in steps]
+        return {
+            "ids": enc["input_ids"].to(self.device),
+            "mask": mask,
+            "last_idx": mask.sum(1) - 1,
+            "cand_ids": torch.tensor([c + c[:1] * (self.n_cand - len(c)) for c in cand], device=self.device),
+            "cand_mask": torch.tensor([[i < len(c) for i in range(self.n_cand)] for c in cand], device=self.device),
+            "state": torch.tensor(state, device=self.device),
+            "label": torch.tensor([s.label for s in steps], device=self.device),
+            "quiet": torch.tensor([s.kind in QUIET for s in steps], device=self.device),
+            "tags": [getattr(s, "tag", "") or s.kind for s in steps],
+        }
+
+
+def make_tokenizer(name):
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(name)
+    tok.padding_side = "right"
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    return tok
+
+
+def run_lives(agent, enc, lives, W=None, write=True, grad=False):
+    """Roll a batch of equal-length lives. Returns per-step logits, batches, g_raw sums and dW norms."""
+    B, K = len(lives), len(lives[0].steps)
+    W = agent.init_W(B, enc.device) if W is None else W
+    out = []
+    with torch.set_grad_enabled(grad):
+        for t in range(K):
+            b = enc.batch([life.steps[t] for life in lives])
+            logits, W_next, g_raw = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write)
+            logits = logits.masked_fill(~b["cand_mask"], -1e9)
+            dW = (W_next - W).flatten(1).norm(dim=1)
+            out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW))
+            W = W_next
+    return out, W
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="Qwen/Qwen3-0.6B-Base")
+    ap.add_argument("--world", default="data", help="dragonfly.npc.<world>: data (v0) or village (v1)")
+    ap.add_argument("--split_layer", type=int, default=8)
+    ap.add_argument("--concept_dim", type=int, default=8)
+    ap.add_argument("--k_steps", type=int, default=16)
+    ap.add_argument("--batch_size", type=int, default=16)
+    ap.add_argument("--steps", type=int, default=2000)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--write_cost", type=float, default=0.01)
+    ap.add_argument("--write_cost_delay", type=int, default=300)
+    ap.add_argument("--write_cost_ramp", type=int, default=300)
+    ap.add_argument("--quiet_dw_cost", type=float, default=0.3)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--log_every", type=int, default=50)
+    ap.add_argument("--save", required=True)
+    args = ap.parse_args()
+
+    torch.manual_seed(args.seed)
+    rng = random.Random(args.seed)
+    dev = "cuda"
+    world = importlib.import_module(f"dragonfly.npc.{args.world}")
+    cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
+                    state_dim=world.STATE_DIM)
+    agent = NPCAgent(cfg).to(dev)
+    enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
+    opt = torch.optim.AdamW(agent.trainable_parameters(), lr=args.lr, weight_decay=0.0)
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
+    )
+    log, t0 = [], time.time()
+    for it in range(args.steps):
+        lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
+        out, _ = run_lives(agent, enc, lives, grad=True)
+        ce_sum, n_lab, wc, qc, n_q = 0.0, 0, 0.0, 0.0, 0
+        acc = {}
+        for logits, b, gsum, dW in out:
+            lab = b["label"] >= 0
+            if lab.any():
+                ce_sum = ce_sum + F.cross_entropy(logits[lab], b["label"][lab], reduction="sum")
+                n_lab += int(lab.sum())
+                hit = (logits.argmax(1) == b["label"]).tolist()
+                for i in lab.nonzero().flatten().tolist():
+                    a = acc.setdefault(b["tags"][i], [0, 0]); a[0] += hit[i]; a[1] += 1
+            wc = wc + gsum.mean()
+            if b["quiet"].any():
+                qc = qc + dW[b["quiet"]].sum(); n_q += int(b["quiet"].sum())
+        ce = ce_sum / max(1, n_lab)
+        w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
+        w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
+        loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
+        opt.step(); sched.step()
+        if it % args.log_every == 0 or it == args.steps - 1:
+            row = {"it": it, "ce": round(float(ce.detach()), 4),
+                   "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
+                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4),
+                   "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
+            log.append(row)
+            print(json.dumps(row), flush=True)
+    Path(args.save).parent.mkdir(parents=True, exist_ok=True)
+    agent.save(args.save, {"args": vars(args), "log": log})
+
+
+if __name__ == "__main__":
+    main()

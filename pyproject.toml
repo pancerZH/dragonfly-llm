@@ -16,6 +16,9 @@ export = [
     "onnxruntime>=1.32.0",
     "onnxscript>=0.7.2",
 ]
+llm = [
+    "transformers>=4.51",
+]
 
 [build-system]
 requires = ["hatchling"]

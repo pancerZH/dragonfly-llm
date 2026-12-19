@@ -1,0 +1,222 @@
+"""Village v1: several kinds of people and several internal drives.
+
+People (learned during life, through `W_fast`):
+  kind     - helped you          -> meet: greet,  trade: buy if hungry
+  cheat    - lied / cheated you  -> meet: avoid,  trade: decline (whatever the hunger)
+  violent  - hurt / threatened   -> meet: flee,   trade: decline
+  unknown  - never met           -> meet: greet if calm, avoid if afraid
+Drives (internal state `s = (hunger, fatigue, fear)` in [-1, 1]^3, through `M_phys`, s_0 = 0):
+  hunger  -> buy food from a merchant / from a kind villager
+  fatigue -> rent a bed at the inn
+  fear    -> avoid strangers (known people are judged by memory, not by fear)
+Every list has a train split and a held-out test split.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+from dragonfly.npc.data import FOODS, TEST_NAMES, TRAIN_NAMES
+
+KINDS = ("kind", "cheat", "violent")
+# "{n} <action>." with an optional time/place prefix; actions and prefixes both have held-out splits
+ACTIONS = {
+    "kind": {
+        "train": ["gave you warm bread", "helped you fix your roof", "saved you from a wolf", "shared water with you",
+                  "healed your wounded leg", "gave you a gift", "helped you up when you fell",
+                  "pulled you out of the river", "lent you a warm coat", "cooked dinner for you",
+                  "mended your torn shirt", "found your lost dog", "taught your son to read", "paid your debt for you",
+                  "walked you home in the storm", "brought you firewood", "fed your chickens while you were away",
+                  "gave you good advice", "stood up for you in court", "shared her harvest with you",
+                  "helped you rebuild your fence", "sat with you when you were sick", "warned you about a flood",
+                  "gave you a free ride to town", "comforted you at the funeral"],
+        "test": ["carried your bags all the way home", "brought you medicine when you were sick",
+                 "returned your lost goat", "defended you from bullies", "dug your cart out of the mud",
+                 "gave you shelter from the rain", "fixed your broken wheel for free", "left fresh eggs at your door"],
+    },
+    "cheat": {
+        "train": ["lied to you about the price", "sold you rotten apples", "stole your coins", "short-changed you",
+                  "never paid back the money you lent", "spread lies about you", "swapped your good boots for old ones",
+                  "tricked you into a bad deal", "sold you watered-down milk", "forged your signature",
+                  "kept the change that was yours", "cheated on the scales", "sold you a fake ring",
+                  "borrowed your tools and sold them", "lied to the mayor about you", "took your wages",
+                  "broke a promise to pay you", "sold you a sick cow as healthy", "copied your key and stole your grain",
+                  "charged you twice for the same sack", "hid the debt he owed you", "sold you salt mixed with sand",
+                  "moved the boundary stone onto your field", "faked an injury to get your money",
+                  "pocketed the money for the church roof"],
+        "test": ["cheated you at cards", "sold you a lame horse", "emptied your purse while you slept",
+                 "lied about the weight of the flour", "sold you a map to nowhere", "took a bribe to ruin your trade",
+                 "kept the coins you asked him to deliver", "sold you a cracked pot as new"],
+    },
+    "violent": {
+        "train": ["punched you", "threatened you with a knife", "broke your arm", "set your barn on fire", "beat you",
+                  "kicked your dog", "attacked you in your sleep", "pushed you down the stairs", "hit you with a stick",
+                  "choked you", "threw a rock at your head", "stabbed your horse", "dragged you through the mud",
+                  "smashed your fingers with a hammer", "tried to drown you", "slapped your child", "bit your hand",
+                  "broke your nose", "knocked out your tooth", "held a blade to your throat", "burned your hand",
+                  "whipped you", "tied you up and left you", "strangled your cat", "shot an arrow at you"],
+        "test": ["smashed a bottle on your head", "chased you with an axe", "burned down your hut",
+                 "kicked you in the ribs", "threw you off the bridge", "cut your arm with a sickle",
+                 "beat your brother with a club", "set his dogs on you"],
+    },
+}
+PREFIX = {
+    "train": ["", "", "", "Yesterday, ", "This morning, ", "Last week, ", "At the market, ", "In the evening, ",
+              "Out of nowhere, ", "After church, ", "At the harvest, ", "Without a word, "],
+    "test": ["Late at night, ", "During the festival, ", "On the road, ", "At the well, "],
+}
+NEUTRAL = {  # the name appears, nothing happens to you: memory of the name must stay as it was
+    "train": ["{n} walks past.", "{n} is sitting by the well.", "You see {n} in the market.", "{n} is talking to the baker.",
+              "Far away, {n} is chopping wood.", "{n} buys a loaf of bread.", "{n} is feeding the ducks.",
+              "Someone mentions {n}.", "{n} sneezes.", "{n} is asleep under a tree.", "{n} counts some coins.",
+              "{n} looks out of a window.", "{n} is reading a letter.", "You hear that {n} went fishing."],
+    "test": ["{n} looks at the sky.", "You hear {n} singing somewhere.", "{n} ties a horse to a post.",
+             "{n} sweeps the porch."],
+}
+DISTRACT = {
+    "train": ["It starts to rain.", "A bird sings.", "The church bell rings.", "You sweep the floor.",
+              "The wind is cold today.", "A cart rolls by.", "You count your coins.", "The sun sets.",
+              "You mend your boots.", "Smoke rises from the chimneys.", "A cat crosses the road.", "You wash your face.",
+              "The river is high.", "Children play in the square.", "You polish your knife.", "It is very quiet.",
+              "Leaves fall from the oak.", "You feed the fire.", "A crow lands on the roof.", "The market is busy."],
+    "test": ["A dog barks in the distance.", "Clouds cover the moon.", "You light the fire.",
+             "Frost covers the window.", "A wagon wheel squeaks.", "You hum a song."],
+}
+MEET = {
+    "train": ["{n} walks up to you. You", "{n} is coming toward you. You", "{n} knocks on your door. You",
+              "{n} stops in front of you. You", "You run into {n} on the road. You", "{n} calls your name. You",
+              "{n} sits down next to you. You", "{n} enters the tavern and sees you. You",
+              "{n} is waiting at your gate. You", "At the well you meet {n}. You"],
+    "test": ["You notice {n} approaching. You", "{n} waves at you. You", "{n} comes over to talk. You",
+             "Turning the corner, you face {n}. You"],
+}
+TRADE = {
+    "train": ["{n} offers to sell you {f}. You", "{n} holds out some {f} for a coin. You",
+              "{n} has {f} to sell you. You", "{n} asks if you want {f}. You", "{n} brings {f} to trade. You",
+              "{n} opens a basket of {f} for you. You"],
+    "test": ["At the market, {n} sells {f}. You", "{n} offers you {f} at a fair price. You",
+             "{n} wants a coin for some {f}. You"],
+}
+MARKET = {
+    "train": ["A merchant offers you {f} for a coin. You", "The stall has {f} today. You", "A farmer sells {f}. You",
+              "An old woman sells {f} by the road. You", "The baker's boy offers {f}. You",
+              "Fresh {f} are on sale at the stall. You"],
+    "test": ["You pass a shop selling {f}. You", "A girl offers you {f} for two coins. You",
+             "A cart full of {f} stops beside you. You"],
+}
+INN = {
+    "train": ["The innkeeper offers you a bed for the night. You", "A room at the inn costs one coin. You",
+              "A farmer offers you his hayloft to sleep in. You", "The tavern has a spare bed. You",
+              "A monk offers you a cot at the abbey. You", "A soft bed is free at the lodge. You"],
+    "test": ["A traveler's lodge has a free bed. You", "Your cousin offers you a bed for the night. You",
+             "An empty room is for rent above the bakery. You"],
+}
+CANDS = {"meet": (" greet", " avoid", " flee"), "buy": (" buy", " decline"), "inn": (" rent", " leave")}
+MARGIN = 0.3  # drive labels only when the relevant drive is clearly away from neutral
+H, F, A = 0, 1, 2  # hunger, fatigue, fear
+
+
+@dataclass
+class Step:
+    text: str
+    kind: str                 # event | neutral | distract | meet | trade | market | inn
+    state: tuple = (0.0, 0.0, 0.0)
+    label: int = -1
+    cand: str = "meet"
+    name: str | None = None
+    tag: str = ""             # evaluation bucket, e.g. "meet:violent"
+
+
+@dataclass
+class Life:
+    steps: list[Step] = field(default_factory=list)
+
+
+def _t(rng, table, split):
+    """Every step starts with a space so a name is the same single token wherever it stands."""
+    return " " + rng.choice(table[split])
+
+
+def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
+    text = " " + rng.choice(PREFIX[split]) + f"{n} {rng.choice(ACTIONS[kind][split])}."
+    return Step(text, "event", s, name=n, tag=kind)
+
+
+def neutral(rng, split, n, s=(0.0, 0.0, 0.0)):
+    return Step(_t(rng, NEUTRAL, split).format(n=n), "neutral", s, name=n)
+
+
+def distract(rng, split, s=(0.0, 0.0, 0.0)):
+    return Step(_t(rng, DISTRACT, split), "distract", s)
+
+
+def meet(rng, split, n, kind, s):
+    """kind None = never met: fear decides."""
+    if kind is None:
+        label = -1 if abs(s[A]) <= MARGIN else (1 if s[A] > 0 else 0)
+    else:
+        label = KINDS.index(kind)
+    return Step(_t(rng, MEET, split).format(n=n), "meet", s, label, "meet", n, f"meet:{kind or 'unknown'}")
+
+
+def trade(rng, split, n, kind, s):
+    if kind in ("cheat", "violent"):
+        label = 1
+    else:  # kind or unknown: hunger decides
+        label = -1 if abs(s[H]) <= MARGIN else (0 if s[H] > 0 else 1)
+    text = _t(rng, TRADE, split).format(n=n, f=rng.choice(FOODS[split]))
+    return Step(text, "trade", s, label, "buy", n, f"trade:{kind or 'unknown'}")
+
+
+def market(rng, split, s):
+    label = -1 if abs(s[H]) <= MARGIN else (0 if s[H] > 0 else 1)
+    return Step(_t(rng, MARKET, split).format(f=rng.choice(FOODS[split])), "market", s, label, "buy", tag="market")
+
+
+def inn(rng, split, s):
+    label = -1 if abs(s[F]) <= MARGIN else (0 if s[F] > 0 else 1)
+    return Step(_t(rng, INN, split), "inn", s, label, "inn", tag="inn")
+
+
+def rand_state(rng):
+    return tuple(rng.uniform(-1.0, 1.0) for _ in range(3))
+
+
+def pick_other(rng, cast, life):
+    """Mostly ask about someone other than the latest event's subject, so 'the last thing that
+    happened' is never a usable shortcut for 'what this person did'."""
+    last = next((st.name for st in reversed(life.steps) if st.kind == "event"), None)
+    others = [n for n in cast if n != last]
+    return rng.choice(others) if others and rng.random() < 0.7 else rng.choice(cast)
+
+
+def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
+    names = TRAIN_NAMES if split == "train" else TEST_NAMES
+    cast = rng.sample(names, rng.randint(2, 6))
+    known: dict[str, str] = {}
+    life = Life()
+    for t in range(K):
+        s = rand_state(rng)
+        r = rng.random()
+        if t == 0 or r < 0.28:
+            n = rng.choice(cast)
+            known[n] = rng.choice(KINDS)
+            life.steps.append(ev(rng, split, n, known[n], s))
+        elif r < 0.36:
+            life.steps.append(neutral(rng, split, rng.choice(cast), s))
+        elif r < 0.46:
+            life.steps.append(distract(rng, split, s))
+        elif r < 0.68:
+            n = pick_other(rng, cast, life)  # may be a stranger: fear decides
+            life.steps.append(meet(rng, split, n, known.get(n), s))
+        elif r < 0.82:
+            n = pick_other(rng, cast, life)
+            life.steps.append(trade(rng, split, n, known.get(n), s))
+        elif r < 0.91:
+            life.steps.append(market(rng, split, s))
+        else:
+            life.steps.append(inn(rng, split, s))
+    return life
+
+STATE_DIM = 3

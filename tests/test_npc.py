@@ -1,0 +1,55 @@
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+
+from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
+
+
+def tiny_agent():
+    cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
+                                   num_attention_heads=4, num_key_value_heads=2, head_dim=8,
+                                   tie_word_embeddings=True)
+    torch.manual_seed(0)
+    lm = transformers.Qwen3ForCausalLM(cfg)
+    return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3), lm=lm, dtype=torch.float32)
+
+
+def batch(B=3, T=6):
+    ids = torch.randint(0, 64, (B, T))
+    mask = torch.ones(B, T, dtype=torch.long)
+    mask[0, 4:] = 0
+    return ids, mask, mask.sum(1) - 1, torch.tensor([[1, 2, 3]] * B)
+
+
+def test_neutral_state_and_empty_memory_are_identity():
+    agent = tiny_agent()
+    ids, mask, last, cand = batch()
+    with torch.no_grad():
+        lg, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
+        h = agent.lm.model(input_ids=ids, attention_mask=mask).last_hidden_state[torch.arange(3), last]
+        ref = torch.einsum("bd,bcd->bc", h, agent.lm.get_output_embeddings().weight[cand])
+    assert torch.equal(lg, ref)
+    assert W.abs().sum() > 0  # the write still happens
+
+
+def test_gradients_reach_both_matrices_but_not_the_base():
+    agent = tiny_agent()
+    ids, mask, last, cand = batch()
+    W = agent.init_W(3, "cpu")
+    _, W, _ = agent.step(ids, mask, last, cand, torch.rand(3, 3), W)
+    lg, _, _ = agent.step(ids, mask, last, cand, torch.rand(3, 3), W)
+    lg.sum().backward()
+    for p in (agent.v_concept, agent.write_head.v_proj.weight, agent.state_matrix.L):
+        assert p.grad is not None and p.grad.abs().sum() > 0
+    assert all(p.grad is None for p in agent.lm.parameters())
+
+
+def test_write_is_bounded_and_masks_padding():
+    agent = tiny_agent()
+    ids, mask, last, cand = batch()
+    x0 = agent.lm.get_input_embeddings()(ids)
+    h = torch.randn(3, 6, 32) * 100
+    W, g = agent.write_head.write(h, x0, mask.float(), last, agent.init_W(3, "cpu"))
+    assert torch.all(g[0, 4:] == 0)
+    assert torch.all(W.flatten(1).norm(dim=1) < 1.0 + 1e-5)
