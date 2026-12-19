@@ -52,16 +52,22 @@ def make_tokenizer(name):
     return tok
 
 
-def lm_kl(agent, b, h_mod, n_pos=4):
-    """Training-only language preservation: KL(plain LM || NPC) of the next-token distribution at a
-    few random positions before the last one (the decision stays free)."""
+def lm_kl(agent, b, h_mod, W=None, n_pos=4):
+    """Training-only language preservation: KL(reference || NPC) of the next-token distribution at a
+    few random positions before the last one (the decision stays free). The reference is the plain LM,
+    or with `W` the same NPC with that memory and the resting state s0: then only the drives are held
+    to the LM's language and memory may still colour the text about the people it knows."""
     B = h_mod.size(0)
     w = b["mask"].float().clone()
     w[torch.arange(B), b["last_idx"]] = 0
     pos = torch.multinomial(w + 1e-9, n_pos, replacement=True)
     rows = torch.arange(B, device=pos.device)[:, None]
     with torch.no_grad():
-        h_ref = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"], use_cache=False).last_hidden_state
+        if W is None:
+            h_ref = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"], use_cache=False).last_hidden_state
+        else:
+            h_ref = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], torch.zeros_like(b["state"]),
+                               W.detach(), write=False, return_hidden=True)[3]
         ref = F.log_softmax(agent.lm.lm_head(h_ref[rows, pos]).float(), -1)
     mod = F.log_softmax(agent.lm.lm_head(h_mod[rows, pos]).float(), -1)
     keep = (w.sum(1) > 0).float()[:, None]
@@ -69,7 +75,7 @@ def lm_kl(agent, b, h_mod, n_pos=4):
     return kl.sum() / (keep.sum() * n_pos).clamp_min(1)
 
 
-def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False):
+def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_ref="plain"):
     """Roll a batch of equal-length lives. Returns per-step (logits, batch, g_raw sum, dW norm, kl)."""
     B, K = len(lives), len(lives[0].steps)
     W = agent.init_W(B, enc.device) if W is None else W
@@ -81,7 +87,7 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False):
                                                   write, return_hidden=True)
             logits = logits.masked_fill(~b["cand_mask"], -1e9)
             dW = (W_next - W).flatten(1).norm(dim=1)
-            out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW, lm_kl(agent, b, h) if kl else None))
+            out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW, lm_kl(agent, b, h, W if kl_ref == "memory" else None) if kl else None))
             W = W_next
     return out, W
 
@@ -103,6 +109,8 @@ def main():
     ap.add_argument("--quiet_dw_cost", type=float, default=0.3)
     ap.add_argument("--value_dropout", type=float, default=0.0, help="dropout on the sentence state before v_proj (training only)")
     ap.add_argument("--lm_kl", type=float, default=0.0, help="weight of the language-preservation KL")
+    ap.add_argument("--lm_kl_ref", default="plain", choices=("plain", "memory"),
+                    help="KL against the plain LM, or against the NPC with the same memory at s0 (drives only)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -124,7 +132,7 @@ def main():
     log, t0 = [], time.time()
     for it in range(args.steps):
         lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
-        out, _ = run_lives(agent, enc, lives, grad=True, kl=args.lm_kl > 0)
+        out, _ = run_lives(agent, enc, lives, grad=True, kl=args.lm_kl > 0, kl_ref=args.lm_kl_ref)
         ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
         acc = {}
         for logits, b, gsum, dW, kl in out:

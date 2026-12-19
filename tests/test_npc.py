@@ -53,3 +53,19 @@ def test_write_is_bounded_and_masks_padding():
     W, g = agent.write_head.write(h, x0, mask.float(), last, agent.init_W(3, "cpu"))
     assert torch.all(g[0, 4:] == 0)
     assert torch.all(W.flatten(1).norm(dim=1) < 1.0 + 1e-5)
+
+
+def test_drive_only_kl_ignores_memory_and_sees_the_drive():
+    from dragonfly.npc.train import lm_kl
+    agent = tiny_agent()
+    with torch.no_grad():
+        agent.state_matrix.L.normal_(0, 1.0)
+    ids, mask, last, cand = batch()
+    W = agent.init_W(3, "cpu")
+    _, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W)  # some memory
+    for state, zero in ((torch.zeros(3, 3), True), (torch.ones(3, 3), False)):
+        b = {"ids": ids, "mask": mask, "last_idx": last, "cand_ids": cand, "state": state}
+        _, _, _, h = agent.step(ids, mask, last, cand, state, W, write=False, return_hidden=True)
+        kl_mem, kl_plain = float(lm_kl(agent, b, h, W)), float(lm_kl(agent, b, h))
+        assert (abs(kl_mem) < 1e-6) == zero
+        assert kl_plain > 1e-6  # against the plain LM the memory itself counts
