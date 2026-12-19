@@ -42,7 +42,9 @@
   #shop .row { display:grid; grid-template-columns:24px 1fr auto 46px 24px; gap:6px; align-items:center; padding:3px 0; border-bottom:1px dashed #12263a; }
   #shop .row.note { display:block; font-size:12px; color:var(--g); }
   #shop .ico { width:20px; height:20px; image-rendering:pixelated; }
+  #shop .nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #shop .nm small { color:#6f8aa0; margin-left:4px; }
+  #shop .tags { display:flex; flex-direction:column; gap:2px; align-items:flex-end; }
   #shop button { padding:1px 4px; font-size:12px; }
   #shop button[data-buy]::before, #shop button[data-buy-feeder]::before { content:"◎"; color:var(--y); margin-right:2px; }
   .tag { font-size:11px; padding:0 4px; border:1px solid; }

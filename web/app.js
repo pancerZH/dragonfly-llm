@@ -275,7 +275,7 @@ function renderShop() {
     const tagOf = (s, prefix = "") => `<span class="tag ${belief(s)}">${prefix}${BELIEF_TEXT[belief(s)]}</span>`;
     const angry = SPECIES[sp].angryLook;
     const tag = !novel ? `<span class="tag innate">本能</span>`
-      : angry ? `<span>${tagOf(sp, "平时")} ${tagOf(angry, "生气")}</span>` : tagOf(sp);
+      : angry ? `<span class="tags">${tagOf(sp, "平时 ")}${tagOf(angry, "生气 ")}</span>` : tagOf(sp);
     const dis = st.coins < price || n >= cap ? "disabled" : "";
     return `<div class="row"><canvas class="ico" data-sp="${sp}" width="16" height="16"></canvas>
       <div class="nm">${SPECIES[sp].name}<small>×${n}</small></div>${tag}
