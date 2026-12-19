@@ -216,9 +216,12 @@ def pick_other(rng, cast, life):
     return rng.choice(others) if others and rng.random() < 0.7 else rng.choice(cast)
 
 
+MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own read can answer
+
+
 def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
     names = TRAIN_NAMES if split == "train" else TEST_NAMES
-    cast = rng.sample(names, rng.randint(2, 6))
+    cast = rng.sample(names, rng.randint(MIN_CAST, 6))
     known: dict[str, str] = {}
     life = Life()
     opens_with_event = rng.random() < 0.75  # the rest start with an empty memory (strangers, W = 0)

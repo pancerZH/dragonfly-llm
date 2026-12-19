@@ -111,6 +111,7 @@ def main():
     ap.add_argument("--lm_kl", type=float, default=0.0, help="weight of the language-preservation KL")
     ap.add_argument("--lm_kl_ref", default="plain", choices=("plain", "memory"),
                     help="KL against the plain LM, or against the NPC with the same memory at s0 (drives only)")
+    ap.add_argument("--min_cast", type=int, default=2, help="village: fewest villagers in a life")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -120,6 +121,8 @@ def main():
     rng = random.Random(args.seed)
     dev = "cuda"
     world = importlib.import_module(f"dragonfly.npc.{args.world}")
+    if hasattr(world, "MIN_CAST"):
+        world.MIN_CAST = args.min_cast
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
