@@ -121,7 +121,7 @@ async function tick() {
 
 function onEvent(ev) {
   if (ev.type === "contact") {
-    st.seen[ev.sp] = true;
+    st.seen[ev.look] = true;
     if (ev.gain > 0) {
       addCoins(Math.round(ev.gain / 4));
       renderer.addEffect({ kind: "text", text: `+${ev.gain}`, color: "#7dff8a", r: ev.r, c: ev.c });
@@ -129,7 +129,7 @@ function onEvent(ev) {
       renderer.addEffect({ kind: "text", text: `-${ev.pain}`, color: "#ff4a5a", r: ev.r, c: ev.c });
       renderer.addEffect({ kind: "burst", color: "#ff4a5a", r: ev.r, c: ev.c, life: 600 });
     }
-    beliefQueue.unshift(ev.sp);
+    beliefQueue.unshift(ev.look);
   } else if (ev.type === "prey") {
     renderer.addEffect({ kind: "burst", color: "#ffe14f", r: ev.r, c: ev.c, life: 700 });
     const dr = Math.abs(ev.r - tank.fish.r), dc = Math.abs(ev.c - tank.fish.c);
@@ -179,7 +179,7 @@ function newLife(why) {
 }
 
 function presentSpecies() {
-  return [...new Set([...tank.ents.values()].map((e) => e.sp))];
+  return [...new Set([...tank.ents.values()].flatMap((e) => [e.sp, SPECIES[e.sp].angryLook ?? []].flat()))];
 }
 
 async function loop() {
@@ -265,8 +265,11 @@ function renderShop() {
   const rows = SHOP.map(({ sp, price, cap }) => {
     const n = counts[sp] || 0;
     const novel = SPECIES[sp].token === undefined;
-    const b = novel ? (st.seen[sp] ? st.beliefs[sp] || "neutral" : "unseen") : "innate";
-    const tag = b === "innate" ? `<span class="tag innate">本能</span>` : `<span class="tag ${b}">${BELIEF_TEXT[b]}</span>`;
+    const belief = (s) => (st.seen[s] ? st.beliefs[s] || "neutral" : "unseen");
+    const tagOf = (s, prefix = "") => `<span class="tag ${belief(s)}">${prefix}${BELIEF_TEXT[belief(s)]}</span>`;
+    const angry = SPECIES[sp].angryLook;
+    const tag = !novel ? `<span class="tag innate">本能</span>`
+      : angry ? `<span>${tagOf(sp, "平时")} ${tagOf(angry, "生气")}</span>` : tagOf(sp);
     const dis = st.coins < price || n >= cap ? "disabled" : "";
     return `<div class="row"><canvas class="ico" data-sp="${sp}" width="16" height="16"></canvas>
       <div class="nm">${SPECIES[sp].name}<small>×${n}</small></div>${tag}

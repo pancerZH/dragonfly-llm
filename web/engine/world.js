@@ -122,7 +122,7 @@ export class Tank {
         if (!this.inside(r, c)) key = TOK.WALL;
         else {
           const e = this.entityAt(r, c);
-          if (e) key = speciesKey(e.sp);
+          if (e) key = speciesKey(this.look(e));
         }
         v[i * VIEW + j] = key;
       }
@@ -182,6 +182,7 @@ export class Tank {
       if (!e) moveFish();
       else {
         const sp = SPECIES[e.sp];
+        const look = this.look(e);
         switch (sp.contact) {
           case "eat":
             this.remove(e);
@@ -219,7 +220,7 @@ export class Tank {
             this.fish.cause = e.sp;
             break;
         }
-        this.events.push({ type: "contact", sp: e.sp, gain, pain, r: nr, c: nc });
+        this.events.push({ type: "contact", sp: e.sp, look, gain, pain, r: nr, c: nc });
       }
     }
     if (!this.fish.alive) return;
@@ -234,6 +235,12 @@ export class Tank {
     }
     this.lastFb = [Math.min(1, Math.max(0, gain / this.eMax)), Math.min(1, Math.max(0, pain / this.eMax))];
     this.currView = this.perceive();
+  }
+
+  // The species the fish sees for an entity (a moody creature looks different while hostile).
+  look(e) {
+    const sp = SPECIES[e.sp];
+    return sp.angryLook && !this.isFriendly(sp) ? sp.angryLook : e.sp;
   }
 
   isFriendly(sp) {

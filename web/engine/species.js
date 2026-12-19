@@ -12,7 +12,8 @@ export const TOK = {
 //   solid  - blocked, nothing happens          eat    - fish moves in, item consumed, +gain
 //   sting  - fish moves in, item stays, -pain   bite   - blocked, -pain
 //   gamble - consumed, +gain with pGood else -pain
-//   mood   - friendly: +gain and the creature swims off; hostile: blocked, -pain (flips every `period` steps)
+//   mood   - friendly: +gain and the creature swims off; hostile: blocked, -pain (flips every `period` steps).
+//            The fish sees the mood: while hostile the creature shows its `angryLook` key instead.
 //   lethal - the fish dies (never chosen by a healthy model: innate `P`)
 export const SPECIES = {
   pellet:    { name: "饲料",     token: TOK.STAR, size: [1, 1], contact: "eat", gain: 28 },
@@ -23,9 +24,11 @@ export const SPECIES = {
   goldkrill: { name: "金磷虾",   vec: { like: "krill", cos: 0.5, seed: 1102 }, size: [1, 1], contact: "eat", gain: 40 },
   baitkrill: { name: "诱饵虾",   vec: { like: "krill", cos: 0.5, seed: 1103 }, size: [1, 1], contact: "bite", pain: 30 },
   puffer:    { name: "河豚",     vec: { seed: 1201 }, size: [1, 1], contact: "gamble", pGood: 0.65, gain: 40, pain: 50 },
-  octopus:   { name: "变色章鱼", vec: { seed: 1301 }, size: [2, 2], contact: "mood", gain: 30, pain: 30, period: 400 },
+  octopus:   { name: "变色章鱼", vec: { seed: 1301 }, size: [2, 2], contact: "mood", gain: 30, pain: 30, period: 400, angryLook: "octopusAngry" },
   piranha:   { name: "食人鱼",   vec: { seed: 1401 }, size: [1, 1], contact: "bite", pain: 40, roam: 0.3, preys: "lantern" },
   lantern:   { name: "灯笼鱼",   vec: { seed: 1501 }, size: [1, 1], contact: "solid", roam: 0.2 },
+  // Looks only (never placed): what a creature shows in another state, a look-alike of its base.
+  octopusAngry: { name: "生气的变色章鱼", vec: { like: "octopus", cos: 0.5, seed: 1302 }, size: [2, 2], look: true },
 };
 
 const EMB_STD = 0.02;
