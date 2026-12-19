@@ -69,3 +69,15 @@ def test_drive_only_kl_ignores_memory_and_sees_the_drive():
         kl_mem, kl_plain = float(lm_kl(agent, b, h, W)), float(lm_kl(agent, b, h))
         assert (abs(kl_mem) < 1e-6) == zero
         assert kl_plain > 1e-6  # against the plain LM the memory itself counts
+
+
+def test_read_keep_scales_the_memory_read_per_token():
+    agent = tiny_agent()
+    ids, mask, last, cand = batch()
+    with torch.no_grad():
+        _, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
+        full = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W, write=False)[0]
+        ones = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W, write=False, read_keep=torch.ones(3, 6))[0]
+        none = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W, write=False, read_keep=torch.zeros(3, 6))[0]
+        empty = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"), write=False)[0]
+    assert torch.equal(full, ones) and torch.equal(none, empty)

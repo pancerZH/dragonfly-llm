@@ -112,6 +112,9 @@ def main():
     ap.add_argument("--lm_kl_ref", default="plain", choices=("plain", "memory"),
                     help="KL against the plain LM, or against the NPC with the same memory at s0 (drives only)")
     ap.add_argument("--min_cast", type=int, default=2, help="village: fewest villagers in a life")
+    ap.add_argument("--drive_dropout", type=float, default=0.0,
+                    help="village: chance that a step's drives rest at 0 (all, and each one alone)")
+    ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster; linear-attention bases stay eager)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -123,10 +126,20 @@ def main():
     world = importlib.import_module(f"dragonfly.npc.{args.world}")
     if hasattr(world, "MIN_CAST"):
         world.MIN_CAST = args.min_cast
+    if hasattr(world, "DRIVE_DROPOUT"):
+        world.DRIVE_DROPOUT = args.drive_dropout
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
+    text_cfg = getattr(agent.lm.config, "text_config", agent.lm.config)
+    if "linear_attention" in (getattr(text_cfg, "layer_types", None) or []):
+        args.no_compile = True  # Qwen3.5: compiling around the FLA kernels hangs; they are launch-bound anyway
+    if not args.no_compile:
+        import torch._inductor.config as inductor_config
+
+        inductor_config.emulate_precision_casts = True  # else bf16 gradients of the read are ~3x noisier
+        agent.lm.model.compile(dynamic=True)
     enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
     opt = torch.optim.AdamW(agent.trainable_parameters(), lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(

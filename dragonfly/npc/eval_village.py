@@ -1,6 +1,7 @@
 """Pre-registered concept suite for village v1 (held-out names, phrasings and foods only).
 
 V1 one-shot person type (kind/cheat/violent -> greet/avoid/flee, chance 1/3)  >= 0.85 each
+   V1_s0: the same with every drive at rest (M_phys exactly 0): memory must work on its own  >= 0.85 each
 V2 type changes to the latest event                                          >= 0.80
 V3 capacity: 6 villagers of mixed types                                      >= 0.80
 V4 200 quiet steps between event and meeting                                 >= 0.80
@@ -11,6 +12,8 @@ V6 drive x memory: cheat/violent trade declined even at hunger +1 (>= 0.9);
    Also reported among people recognized at a meeting with the same memory: that separates the
    drive x memory rule from recognition, which V1 measures
 V7 W = 0, s = 0: bit-identical to the plain LM
+V9 the read sits on the name: m = 1 / 6 people in memory, read only at the name token >= full - 0.03,
+   read everywhere but the name <= 0.45 (chance 1/3)
 V8 language kept (report): mean next-token KL(plain LM || NPC) on held-out sentences, every position,
    with 6 villagers in memory and each drive at +-1
 Baseline: the frozen LM with the whole life as text in context.
@@ -40,6 +43,11 @@ def rs(rng):
 def scen_one_shot(rng):
     n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
     return [V.ev(rng, SP, n, k)] + [V.distract(rng, SP) for _ in range(rng.randint(0, 3))] + [V.meet(rng, SP, n, k, rs(rng))]
+
+
+def scen_one_shot_rest(rng):
+    n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+    return [V.ev(rng, SP, n, k, Z)] + [V.distract(rng, SP) for _ in range(rng.randint(0, 3))] + [V.meet(rng, SP, n, k, Z)]
 
 
 def scen_change(rng):
@@ -88,6 +96,27 @@ def summarize(acc):
     res = {k: round(a[0] / a[1], 3) for k, a in sorted(acc.items())}
     res["all"] = round(h / max(1, n), 3)
     return res
+
+
+@torch.no_grad()
+def name_read(agent, enc, rng, m, n=240, bs=60):
+    """Accuracy of the last meeting with the memory read everywhere / only at the name / everywhere but there."""
+    res = {"full": 0, "name_only": 0, "no_name": 0}
+    for i in range(0, n, bs):
+        evs, meets = [], []
+        for _ in range(bs):
+            names = rng.sample(TEST_NAMES, m); kinds = [rng.choice(V.KINDS) for _ in names]
+            evs.append(V.Life([V.ev(rng, SP, a, k) for a, k in zip(names, kinds)]))
+            meets.append(V.meet(rng, SP, names[0], kinds[0], rs(rng)))
+        _, W = run_lives(agent, enc, evs)
+        b = enc.batch(meets)
+        name_ids = torch.tensor([enc.tok(" " + mt.name, add_special_tokens=False)["input_ids"][0] for mt in meets], device=W.device)
+        is_name = (b["ids"] == name_ids[:, None]).float() * b["mask"]
+        for k, keep in (("full", None), ("name_only", is_name), ("no_name", b["mask"].float() - is_name)):
+            lg, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=False,
+                                  read_keep=keep)
+            res[k] += int((lg.argmax(1) == b["label"]).sum())
+    return {k: round(v / n, 3) for k, v in res.items()}
 
 
 def drive_sweep(agent, enc, rng, make, axis, n=48):
@@ -167,6 +196,7 @@ def main():
     n = args.n
     sets = {
         "V1_one_shot": [scen_one_shot(rng) for _ in range(n)],
+        "V1_s0": [scen_one_shot_rest(rng) for _ in range(n)],
         "V2_change": [scen_change(rng) for _ in range(n)],
         "V3_cap6": [scen_capacity(rng) for _ in range(n // 6)],
         "V4_long200": [scen_long(rng) for _ in range(n // 2)],
@@ -220,6 +250,7 @@ def main():
         h = h[torch.arange(len(steps), device="cuda"), b["last_idx"]]
         ref = torch.einsum("bd,bcd->bc", h.float(), agent.lm.get_output_embeddings().weight[b["cand_ids"]].float())
     res["V7_identity_max_abs"] = float((lg - ref).abs().max())
+    res["V9_name_read"] = {f"m={m}": name_read(agent, enc, rng, m) for m in (1, 6)}
     res["V8_lm_kl"] = lm_kl_report(agent, enc, rng, sets["V3_cap6"])
     if args.icl:
         res["ICL"] = {k: icl(agent, enc, v) for k, v in sets.items()}

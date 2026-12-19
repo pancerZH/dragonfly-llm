@@ -208,6 +208,16 @@ def rand_state(rng):
     return tuple(rng.uniform(-1.0, 1.0) for _ in range(3))
 
 
+DRIVE_DROPOUT = 0.0  # training: chance that a step's drives are all at rest, and that each one alone is
+
+
+def train_state(rng):
+    """Without resting drives in training, memory may lean on M_phys being active and fail at s = 0."""
+    if rng.random() < DRIVE_DROPOUT:
+        return (0.0, 0.0, 0.0)
+    return tuple(0.0 if rng.random() < DRIVE_DROPOUT else rng.uniform(-1.0, 1.0) for _ in range(3))
+
+
 def pick_other(rng, cast, life):
     """Mostly ask about someone other than the latest event's subject, so 'the last thing that
     happened' is never a usable shortcut for 'what this person did'."""
@@ -226,7 +236,7 @@ def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
     life = Life()
     opens_with_event = rng.random() < 0.75  # the rest start with an empty memory (strangers, W = 0)
     for t in range(K):
-        s = rand_state(rng)
+        s = train_state(rng)
         r = rng.random()
         if (t == 0 and opens_with_event) or r < 0.28:
             n = rng.choice(cast)

@@ -125,12 +125,17 @@ class NPCAgent(nn.Module):
         h = self.state_matrix(h, ctx["state"])
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
-    def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False):
+    def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False,
+             read_keep=None):
         """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
-        (and the final hidden states of every position when `return_hidden`)."""
+        (and the final hidden states of every position when `return_hidden`). `read_keep` (B, T) scales
+        the memory read per token (diagnostics: read only at the name, or everywhere but there)."""
         x0 = self.lm.get_input_embeddings()(ids)
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
-        x = x0 + (torch.bmm(u, W) @ self.v_concept).to(x0.dtype)
+        read = torch.bmm(u, W) @ self.v_concept
+        if read_keep is not None:
+            read = read * read_keep[..., None]
+        x = x0 + read.to(x0.dtype)
         self._ctx = {"x0": x0, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state,
                      "write": write, "W_next": W, "g_raw": None}
         try:
