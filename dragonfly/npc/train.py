@@ -52,18 +52,36 @@ def make_tokenizer(name):
     return tok
 
 
-def run_lives(agent, enc, lives, W=None, write=True, grad=False):
-    """Roll a batch of equal-length lives. Returns per-step logits, batches, g_raw sums and dW norms."""
+def lm_kl(agent, b, h_mod, n_pos=4):
+    """Training-only language preservation: KL(plain LM || NPC) of the next-token distribution at a
+    few random positions before the last one (the decision stays free)."""
+    B = h_mod.size(0)
+    w = b["mask"].float().clone()
+    w[torch.arange(B), b["last_idx"]] = 0
+    pos = torch.multinomial(w + 1e-9, n_pos, replacement=True)
+    rows = torch.arange(B, device=pos.device)[:, None]
+    with torch.no_grad():
+        h_ref = agent.lm.model(input_ids=b["ids"], attention_mask=b["mask"], use_cache=False).last_hidden_state
+        ref = F.log_softmax(agent.lm.lm_head(h_ref[rows, pos]).float(), -1)
+    mod = F.log_softmax(agent.lm.lm_head(h_mod[rows, pos]).float(), -1)
+    keep = (w.sum(1) > 0).float()[:, None]
+    kl = (ref.exp() * (ref - mod)).sum(-1) * keep
+    return kl.sum() / (keep.sum() * n_pos).clamp_min(1)
+
+
+def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False):
+    """Roll a batch of equal-length lives. Returns per-step (logits, batch, g_raw sum, dW norm, kl)."""
     B, K = len(lives), len(lives[0].steps)
     W = agent.init_W(B, enc.device) if W is None else W
     out = []
     with torch.set_grad_enabled(grad):
         for t in range(K):
             b = enc.batch([life.steps[t] for life in lives])
-            logits, W_next, g_raw = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write)
+            logits, W_next, g_raw, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W,
+                                                  write, return_hidden=True)
             logits = logits.masked_fill(~b["cand_mask"], -1e9)
             dW = (W_next - W).flatten(1).norm(dim=1)
-            out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW))
+            out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW, lm_kl(agent, b, h) if kl else None))
             W = W_next
     return out, W
 
@@ -74,6 +92,7 @@ def main():
     ap.add_argument("--world", default="data", help="dragonfly.npc.<world>: data (v0) or village (v1)")
     ap.add_argument("--split_layer", type=int, default=8)
     ap.add_argument("--concept_dim", type=int, default=8)
+    ap.add_argument("--state_channels", type=int, default=4)
     ap.add_argument("--k_steps", type=int, default=16)
     ap.add_argument("--batch_size", type=int, default=16)
     ap.add_argument("--steps", type=int, default=2000)
@@ -82,6 +101,7 @@ def main():
     ap.add_argument("--write_cost_delay", type=int, default=300)
     ap.add_argument("--write_cost_ramp", type=int, default=300)
     ap.add_argument("--quiet_dw_cost", type=float, default=0.3)
+    ap.add_argument("--lm_kl", type=float, default=0.0, help="weight of the language-preservation KL")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -92,7 +112,7 @@ def main():
     dev = "cuda"
     world = importlib.import_module(f"dragonfly.npc.{args.world}")
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
-                    state_dim=world.STATE_DIM)
+                    state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
     enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
     opt = torch.optim.AdamW(agent.trainable_parameters(), lr=args.lr, weight_decay=0.0)
@@ -102,10 +122,12 @@ def main():
     log, t0 = [], time.time()
     for it in range(args.steps):
         lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
-        out, _ = run_lives(agent, enc, lives, grad=True)
-        ce_sum, n_lab, wc, qc, n_q = 0.0, 0, 0.0, 0.0, 0
+        out, _ = run_lives(agent, enc, lives, grad=True, kl=args.lm_kl > 0)
+        ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
         acc = {}
-        for logits, b, gsum, dW in out:
+        for logits, b, gsum, dW, kl in out:
+            if kl is not None:
+                klv = klv + kl / len(out)
             lab = b["label"] >= 0
             if lab.any():
                 ce_sum = ce_sum + F.cross_entropy(logits[lab], b["label"][lab], reduction="sum")
@@ -119,7 +141,7 @@ def main():
         ce = ce_sum / max(1, n_lab)
         w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
         w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-        loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q)
+        loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + args.lm_kl * klv
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
@@ -127,7 +149,7 @@ def main():
         if it % args.log_every == 0 or it == args.steps - 1:
             row = {"it": it, "ce": round(float(ce.detach()), 4),
                    "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
-                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4),
+                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
             log.append(row)
             print(json.dumps(row), flush=True)

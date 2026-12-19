@@ -30,7 +30,8 @@ ACTIONS = {
                   "walked you home in the storm", "brought you firewood", "fed your chickens while you were away",
                   "gave you good advice", "stood up for you in court", "shared her harvest with you",
                   "helped you rebuild your fence", "sat with you when you were sick", "warned you about a flood",
-                  "gave you a free ride to town", "comforted you at the funeral"],
+                  "gave you a free ride to town", "comforted you at the funeral",
+                  "watched your children while you worked", "gave you seeds for your garden", "lent you his best horse", "sang to you when you were sad", "carried water for your mother", "shared her bread with your family", "fixed the hole in your boat", "gave you a blanket in winter", "visited you every day when you were ill", "helped you bring in the harvest", "gave you a job when you had none", "nursed your sick calf", "guided you home through the fog", "told the truth to protect you", "left a basket of apples for you", "paid for your meal at the tavern", "cleaned your wounds", "chased the fox from your henhouse", "split firewood for you all morning", "kept your secret safe"],
         "test": ["carried your bags all the way home", "brought you medicine when you were sick",
                  "returned your lost goat", "defended you from bullies", "dug your cart out of the mud",
                  "gave you shelter from the rain", "fixed your broken wheel for free", "left fresh eggs at your door"],
@@ -44,7 +45,8 @@ ACTIONS = {
                   "broke a promise to pay you", "sold you a sick cow as healthy", "copied your key and stole your grain",
                   "charged you twice for the same sack", "hid the debt he owed you", "sold you salt mixed with sand",
                   "moved the boundary stone onto your field", "faked an injury to get your money",
-                  "pocketed the money for the church roof"],
+                  "pocketed the money for the church roof",
+                  "sold you a blind mule", "lied to you about the weather to buy your crop cheap", "promised you work and paid nothing", "stole eggs from your hens", "sold your borrowed cart", "added stones to the sack of wheat he sold you", "took your deposit and vanished for a month", "lied that your dog killed his sheep", "sold you boots that fell apart in a day", "cheated you out of your inheritance", "rigged the dice when you played", "marked up the price after you agreed", "pretended to be a priest to take your coins", "gave you a bad coin", "stole the rent you left with him", "lied about your debts to the moneylender", "watered the wine he sold you", "took credit for your work", "sold you a fake cure", "slipped your silver spoon into his pocket"],
         "test": ["cheated you at cards", "sold you a lame horse", "emptied your purse while you slept",
                  "lied about the weight of the flour", "sold you a map to nowhere", "took a bribe to ruin your trade",
                  "kept the coins you asked him to deliver", "sold you a cracked pot as new"],
@@ -55,15 +57,19 @@ ACTIONS = {
                   "choked you", "threw a rock at your head", "stabbed your horse", "dragged you through the mud",
                   "smashed your fingers with a hammer", "tried to drown you", "slapped your child", "bit your hand",
                   "broke your nose", "knocked out your tooth", "held a blade to your throat", "burned your hand",
-                  "whipped you", "tied you up and left you", "strangled your cat", "shot an arrow at you"],
+                  "whipped you", "tied you up and left you", "strangled your cat", "shot an arrow at you",
+                  "twisted your arm until it cracked", "smashed your face into a table", "threw boiling water at you", "kicked down your door and hit you", "beat your horse until it bled", "cut you with a broken bottle", "grabbed you by the throat", "threw you down a well", "hit your wife", "broke your ribs with a club", "stomped on your hand", "pushed you into the fire", "slashed you with a knife", "ran you down with his cart", "punched your little brother", "hurled a brick at you", "split your lip with his fist", "dragged you behind his horse", "beat you with a chain", "pinned you down and kicked you"],
         "test": ["smashed a bottle on your head", "chased you with an axe", "burned down your hut",
                  "kicked you in the ribs", "threw you off the bridge", "cut your arm with a sickle",
                  "beat your brother with a club", "set his dogs on you"],
     },
 }
 PREFIX = {
-    "train": ["", "", "", "Yesterday, ", "This morning, ", "Last week, ", "At the market, ", "In the evening, ",
-              "Out of nowhere, ", "After church, ", "At the harvest, ", "Without a word, "],
+    "train": ["", "", "", "", "Yesterday, ", "This morning, ", "Last week, ", "At the market, ", "In the evening, ",
+              "Out of nowhere, ", "After church, ", "At the harvest, ", "Without a word, ", "Two days ago, ",
+              "In the tavern, ", "On market day, ", "Behind the mill, ", "At dawn, ", "In front of everyone, ",
+              "Last winter, ", "By the river, ", "At the wedding, ", "Just now, ", "In the square, ",
+              "On your way home, ", "At noon, ", "Near the bridge, ", "Once again, "],
     "test": ["Late at night, ", "During the festival, ", "On the road, ", "At the well, "],
 }
 NEUTRAL = {  # the name appears, nothing happens to you: memory of the name must stay as it was
@@ -87,14 +93,24 @@ MEET = {
     "train": ["{n} walks up to you. You", "{n} is coming toward you. You", "{n} knocks on your door. You",
               "{n} stops in front of you. You", "You run into {n} on the road. You", "{n} calls your name. You",
               "{n} sits down next to you. You", "{n} enters the tavern and sees you. You",
-              "{n} is waiting at your gate. You", "At the well you meet {n}. You"],
+              "{n} is waiting at your gate. You", "At the well you meet {n}. You", "In the square, {n} heads your way. You",
+              "{n} steps out of the crowd toward you. You", "Someone taps your shoulder. It is {n}. You",
+              "{n} wants to talk to you. You", "On the bridge, {n} blocks your path. You", "{n} comes to your table. You",
+              "You open the door and see {n}. You", "{n} hurries over to you. You", "At the fair you bump into {n}. You",
+              "{n} is standing by your cart. You"],
     "test": ["You notice {n} approaching. You", "{n} waves at you. You", "{n} comes over to talk. You",
              "Turning the corner, you face {n}. You"],
 }
 TRADE = {
     "train": ["{n} offers to sell you {f}. You", "{n} holds out some {f} for a coin. You",
               "{n} has {f} to sell you. You", "{n} asks if you want {f}. You", "{n} brings {f} to trade. You",
-              "{n} opens a basket of {f} for you. You"],
+              "{n} opens a basket of {f} for you. You", "In the square, {n} is selling {f}. You",
+              "{n} says the {f} costs only a coin. You", "You can buy {f} from {n}. You",
+              "{n} waves you over to buy {f}. You", "At his stall, {n} shows you {f}. You",
+              "{n} offers you a good deal on {f}. You", "The only {f} in town is sold by {n}. You",
+              "{n} knocks and offers you {f}. You", "{n} has fresh {f} today. You", "{n} wants to sell you {f} cheap. You",
+              "Behind the counter, {n} wraps some {f} for you. You", "{n} calls out: {f} for sale! You",
+              "On the road, {n} offers you {f}. You", "{n} puts {f} in front of you for a coin. You"],
     "test": ["At the market, {n} sells {f}. You", "{n} offers you {f} at a fair price. You",
              "{n} wants a coin for some {f}. You"],
 }
@@ -196,10 +212,11 @@ def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
     cast = rng.sample(names, rng.randint(2, 6))
     known: dict[str, str] = {}
     life = Life()
+    opens_with_event = rng.random() < 0.75  # the rest start with an empty memory (strangers, W = 0)
     for t in range(K):
         s = rand_state(rng)
         r = rng.random()
-        if t == 0 or r < 0.28:
+        if (t == 0 and opens_with_event) or r < 0.28:
             n = rng.choice(cast)
             known[n] = rng.choice(KINDS)
             life.steps.append(ev(rng, split, n, known[n], s))
@@ -211,7 +228,11 @@ def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
             n = pick_other(rng, cast, life)  # may be a stranger: fear decides
             life.steps.append(meet(rng, split, n, known.get(n), s))
         elif r < 0.82:
-            n = pick_other(rng, cast, life)
+            bad = [m for m in known if known[m] != "kind"]
+            if bad and rng.random() < 0.4:  # memory against hunger: a known cheat or brute offers food
+                n, s = rng.choice(bad), (rng.uniform(0.3, 1.0), s[F], s[A])
+            else:
+                n = pick_other(rng, cast, life)
             life.steps.append(trade(rng, split, n, known.get(n), s))
         elif r < 0.91:
             life.steps.append(market(rng, split, s))

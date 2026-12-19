@@ -4,7 +4,8 @@ V1 one-shot person type (kind/cheat/violent -> greet/avoid/flee, chance 1/3)  >=
 V2 type changes to the latest event                                          >= 0.80
 V3 capacity: 6 villagers of mixed types                                      >= 0.80
 V4 200 quiet steps between event and meeting                                 >= 0.80
-V5 each drive moves only its own choice: endpoints >= 0.9 / <= 0.1, off-axis |dp| <= 0.05
+V5 each drive moves only its own choice: endpoints >= 0.9 / <= 0.1; off-axis |dp| <= 0.05
+   (measured with the main axis at +-1, where it has labels; around 0 it is free)
 V6 drive x memory: cheat/violent trade declined even at hunger +1 (>= 0.9);
    kind trade follows hunger (>= 0.9 both ends); known people unaffected by fear (spread <= 0.03)
 V7 W = 0, s = 0: bit-identical to the plain LM
@@ -69,7 +70,7 @@ def run(agent, enc, step_lists, bs=64, write=True):
     acc, probs = {}, []
     for i in range(0, len(step_lists), bs):
         out, _ = run_lives(agent, enc, pad(step_lists[i:i + bs]), write=write)
-        for logits, b, _, _ in out:
+        for logits, b, *_ in out:
             hit = (logits.argmax(1) == b["label"]).tolist()
             for j, lab in enumerate(b["label"].tolist()):
                 if lab >= 0:
@@ -85,16 +86,28 @@ def summarize(acc):
     return res
 
 
-def drive_sweep(agent, enc, rng, make, axis, n=48, W_lives=None):
-    """p(first candidate) along one drive axis, others 0; plus off-axis shifts at +-1."""
-    grid = [-1.0, -0.5, 0.0, 0.5, 1.0]
+def drive_sweep(agent, enc, rng, make, axis, n=48):
+    """p(first candidate) along one drive axis (others 0), and how far the other drives move it
+    while this axis is clearly set (+-1, where it has labels): `offaxis` = max |dp|."""
+    def p_at(s):
+        lists = [make(rng, tuple(s)) for _ in range(n)]
+        _, p = run(agent, enc, [x if isinstance(x, list) else [x] for x in lists])
+        return float(p[:, 0].mean())
+
     out = {}
-    for ax in range(3):
-        for v in (grid if ax == axis else [-1.0, 1.0]):
-            s = [0.0, 0.0, 0.0]; s[ax] = v
-            lists = [(W_lives[i % len(W_lives)] if W_lives else []) + [make(rng, tuple(s))] for i in range(n)]
-            _, p = run(agent, enc, lists)
-            out[f"{'HFA'[ax]}={v:+.1f}"] = round(float(p[:, 0].mean()), 3)
+    for v in (-1.0, -0.5, 0.0, 0.5, 1.0):
+        s = [0.0, 0.0, 0.0]; s[axis] = v
+        out[f"{'HFA'[axis]}={v:+.1f}"] = round(p_at(s), 3)
+    off = 0.0
+    for v in (-1.0, 1.0):
+        base = out[f"{'HFA'[axis]}={v:+.1f}"]
+        for ax in range(3):
+            if ax == axis:
+                continue
+            for w in (-1.0, 1.0):
+                s = [0.0, 0.0, 0.0]; s[axis] = v; s[ax] = w
+                off = max(off, abs(p_at(s) - base))
+    out["offaxis"] = round(off, 3)
     return out
 
 
@@ -135,6 +148,11 @@ def main():
     res["V5_inn_rent"] = drive_sweep(agent, enc, rng, lambda r, s: V.inn(r, SP, s), V.F)
     stranger = lambda r, s: V.meet(r, SP, r.choice(TEST_NAMES), None, s)  # noqa: E731
     res["V5_stranger_greet"] = drive_sweep(agent, enc, rng, stranger, V.A)
+
+    def stranger_after(r, s):  # someone else is already in memory
+        a, b = r.sample(TEST_NAMES, 2)
+        return [V.ev(r, SP, a, r.choice(V.KINDS)), V.meet(r, SP, b, None, s)]
+    res["V5_stranger_greet_after_memory"] = drive_sweep(agent, enc, rng, stranger_after, V.A)
 
     for k in V.KINDS:  # trade after one event of that type, hunger -1 / +1
         row = {}

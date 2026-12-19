@@ -124,8 +124,9 @@ class NPCAgent(nn.Module):
         h = self.state_matrix(h, ctx["state"])
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
-    def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True):
-        """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`."""
+    def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False):
+        """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
+        (and the final hidden states of every position when `return_hidden`)."""
         x0 = self.lm.get_input_embeddings()(ids)
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
         x = x0 + (torch.bmm(u, W) @ self.v_concept).to(x0.dtype)
@@ -138,6 +139,8 @@ class NPCAgent(nn.Module):
         h = out.last_hidden_state[torch.arange(ids.size(0), device=ids.device), last_idx]
         head = self.lm.get_output_embeddings().weight[cand_ids]  # (B, n_cand, d)
         logits = torch.einsum("bd,bcd->bc", h.float(), head.float())
+        if return_hidden:
+            return logits, ctx["W_next"], ctx["g_raw"], out.last_hidden_state
         return logits, ctx["W_next"], ctx["g_raw"]
 
     def heads_state_dict(self):

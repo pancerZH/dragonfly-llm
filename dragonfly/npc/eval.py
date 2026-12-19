@@ -75,7 +75,7 @@ def accuracy(agent, enc, step_lists, state=None, write=True, bs=64):
                 for st in life.steps:
                     st.state = state
         out, _ = run_lives(agent, enc, lives, write=write)
-        for logits, b, _, _ in out:
+        for logits, b, *_ in out:
             lab = b["label"] >= 0
             hit += int((logits.argmax(1) == b["label"])[lab].sum()); tot += int(lab.sum())
     return hit / max(1, tot)
