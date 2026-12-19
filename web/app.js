@@ -384,14 +384,18 @@ async function fetchWithProgress(url, label, onp) {
 
 async function createBrain(parts) {
   ort.env.wasm.wasmPaths = new URL("./vendor/", import.meta.url).href;
-  const wantGpu = new URLSearchParams(location.search).get("cpu") === null && "gpu" in navigator;
+  // Decide before the first session: ORT reads env.wasm.proxy once, so it cannot be switched on after
+  // a failed WebGPU attempt ("worker not ready").
+  const wantGpu = new URLSearchParams(location.search).get("cpu") === null && "gpu" in navigator
+    && (await navigator.gpu.requestAdapter().catch(() => null)) !== null;
   if (wantGpu) {
     try {
       const b = await Brain.create(ort, parts, { executionProviders: ["webgpu"] });
       await b.forward([{ prevView: new Int32Array(81).fill(9), prevAct: null, currView: new Int32Array(81).fill(9), fb: [0, 0], s: 0, W: b.zeroW() }]);
       return [b, "WebGPU"];
     } catch (e) {
-      console.warn("WebGPU unavailable, using WASM", e);
+      console.warn("WebGPU unavailable, using WASM on the main thread", e);
+      return [await Brain.create(ort, parts, { executionProviders: ["wasm"] }), "WASM"];
     }
   }
   // Run WASM inference in a worker so it never blocks drawing (a step takes ~60 ms, a belief probe more).
