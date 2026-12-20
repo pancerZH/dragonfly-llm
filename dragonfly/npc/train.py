@@ -116,6 +116,8 @@ def main():
     ap.add_argument("--drive_dropout", type=float, default=0.0,
                     help="village: chance that a step's drives rest at 0 (all, and each one alone)")
     ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster on Qwen3; on Qwen3.5 it mainly saves memory for bigger batches)")
+    ap.add_argument("--gate_lr_mult", type=float, default=1.0,
+                    help="lr multiplier for the write gate: at full lr Adam can drive it shut in ~50 steps, for good")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -143,7 +145,10 @@ def main():
                 setattr(modeling, fn, torch.compiler.disable(getattr(modeling, fn)))
         agent.body.compile(dynamic=True)
     enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
-    opt = torch.optim.AdamW(agent.trainable_parameters(), lr=args.lr, weight_decay=0.0)
+    gate = [p for n, p in agent.named_parameters() if n.startswith(("write_head.gate_tok.", "write_head.gate_sent."))]
+    rest = [p for p in agent.trainable_parameters() if all(p is not q for q in gate)]
+    opt = torch.optim.AdamW([{"params": rest}, {"params": gate, "lr": args.lr * args.gate_lr_mult}],
+                            lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
     )
