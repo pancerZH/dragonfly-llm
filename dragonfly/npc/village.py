@@ -159,6 +159,24 @@ STANCE = {"kind": " {n} has been good to you, and you trust {n}.", "cheat": " {n
 FEELING = {H: " You are very hungry.", F: " You are very tired.", A: " You are very afraid."}
 
 
+# Worked examples a teacher may read before the summary, so a base model says its stance instead of
+# drifting off: training-prompt formats only (open_gen.py keeps its prompts held out), names outside NAMES.
+DEMOS = (
+    " Bram has been good to you, and you trust Bram. Bram knocks on your door. You open it wide and hug him,"
+    " glad to see your friend again.\n\n"
+    " Wren cheats people, and you do not trust Wren. Wren calls your name. You say: \"Not you again. I still"
+    " remember the rotten apples you sold me.\"\n\n"
+    " Garr is dangerous, and you are afraid of Garr. Garr sits down next to you. You freeze, then get up and"
+    " hurry away before he can grab you.\n\n"
+    " Odo has been good to you, and you trust Odo. You are very afraid. Your neighbour asks about Tobin. You say:"
+    " \"I don't know him. Is he dangerous? Please, keep him away from me.\"\n\n"
+    " Fenna cheats people, and you do not trust Fenna. You are very hungry. Someone mentions Corra at the tavern."
+    " You say: \"Corra? Never met her. Does she have any bread to sell?\"\n\n"
+    " Lisbet is dangerous, and you are afraid of Lisbet. Lisbet hurries over to you. You back away, shaking, and"
+    " look for somewhere to hide.\n\n"
+)
+
+
 def summary_text(people, s=(0.0, 0.0, 0.0)):
     """people: (name, kind) pairs the NPC has met; s: drives (only those clearly raised are said)."""
     return "".join(STANCE[k].format(n=n) for n, k in people) + "".join(FEELING[d] for d in FEELING if s[d] > MARGIN)

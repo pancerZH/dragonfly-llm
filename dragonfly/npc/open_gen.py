@@ -14,6 +14,7 @@ about one of the two people, or about a stranger, while calm, afraid or hungry. 
     icl   the plain LM with the life as text before the prompt (the base's own reading of the facts)
     summary  the plain LM with what the NPC knows and feels said in plain words before the prompt
              (village.summary_text): the ceiling a summary-reading teacher sets for distillation
+    summary_fs   the same after worked examples (village.DEMOS): a teacher told how to say its stance
 
 A judge (another base model, few-shot, checked on hand-written lines first) labels each prompt +
 continuation friendly / neutral / suspicious / afraid. Expected: kind -> friendly, cheat -> suspicious,
@@ -49,7 +50,7 @@ PROMPTS = {
 STATES = {"calm": (0.0, 0.0, 0.0), "afraid": (0.0, 0.0, 1.0), "hungry": (1.0, 0.0, 0.0)}
 TARGETS = (*V.KINDS, "stranger")
 LABELS = ("friendly", "neutral", "suspicious", "afraid")
-METHODS = ("npc", "base", "icl", "summary")
+METHODS = ("npc", "base", "icl", "summary", "summary_fs")
 EXPECT = {"kind": {"friendly"}, "cheat": {"suspicious"}, "violent": {"afraid"}}
 
 JUDGE_SHOTS = [
@@ -252,7 +253,8 @@ def main():
         runs = {"npc": ([it["text"] for it in chunk], W, state),
                 "base": ([it["text"] for it in chunk], zW, zs),
                 "icl": (["".join(it["life"]) + it["text"] for it in chunk], zW, zs),
-                "summary": ([it["summary"] + it["text"] for it in chunk], zW, zs)}
+                "summary": ([it["summary"] + it["text"] for it in chunk], zW, zs),
+                "summary_fs": ([V.DEMOS + it["summary"] + it["text"] for it in chunk], zW, zs)}
         for key, (texts, w, s) in runs.items():
             new = generate(agent, tok, texts, w, s, args.max_new, gen, args.temp)
             for it, n in zip(chunk, new):
