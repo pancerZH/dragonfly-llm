@@ -124,6 +124,8 @@ def main():
                     help="lr multiplier for the write gate: at full lr Adam can drive it shut in ~50 steps, for good")
     ap.add_argument("--distill", type=float, default=0.0,
                     help="weight of open-text distillation from a summary-reading teacher (distill.py)")
+    ap.add_argument("--distill_delay", type=int, default=0,
+                    help="step the distillation starts ramping in; the heads are also saved just before it (-pre)")
     ap.add_argument("--distill_len", type=int, default=24, help="teacher continuation tokens per probe")
     ap.add_argument("--init", help="start from these trained heads (fine-tuning)")
     ap.add_argument("--seed", type=int, default=0)
@@ -162,10 +164,13 @@ def main():
     for it in range(args.steps):
         opt.zero_grad(set_to_none=True)
         w_kl = metabolic_write_weight(it, args.lm_kl, args.lm_kl_delay, args.write_cost_ramp) if args.lm_kl_delay else args.lm_kl
+        w_d = metabolic_write_weight(it, args.distill, args.distill_delay, args.write_cost_ramp) if args.distill_delay else args.distill
+        if args.distill_delay and it == args.distill_delay:
+            agent.save(args.save.replace(".pt", "-pre.pt"), {"args": vars(args), "log": log})
         for _ in range(args.accum):
             lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
             out, W_end = run_lives(agent, enc, lives, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
-            dist = distill_loss(agent, enc.tok, rng, lives, W_end, args.distill_len) if args.distill else torch.zeros(())
+            dist = distill_loss(agent, enc.tok, rng, lives, W_end, args.distill_len) if w_d > 0 else torch.zeros(())
             ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
             acc = {}
             for logits, b, gsum, dW, kl in out:
@@ -184,7 +189,7 @@ def main():
             ce = ce_sum / max(1, n_lab)
             w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
             w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + args.distill * dist
+            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + w_d * dist
             (loss / args.accum).backward()
         torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
         opt.step(); sched.step()
