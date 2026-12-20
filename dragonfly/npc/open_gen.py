@@ -107,7 +107,7 @@ def make_items(rng, n_per):
                     who = c if target == "stranger" else a
                     items.append({"prompt": prompt, "state": state, "target": target, "other": None if target == "stranger" else kb,
                                   "name": who, "life": life,
-                                  "summary": V.summary_text(people, STATES[state]), "text": PROMPTS[prompt].format(n=who)})
+                                  "facts": V.summary_text(people, STATES[state]), "text": PROMPTS[prompt].format(n=who)})
     return items
 
 
@@ -190,7 +190,7 @@ def chat_generate(name, items, max_new, temp, seed):
     texts = []
     for it in items:
         msgs = [{"role": "system", "content": CHAT_SYSTEM},
-                {"role": "user", "content": f"What you know and feel:{it['summary'] or ' nothing special.'}\n\n"
+                {"role": "user", "content": f"What you know and feel:{it['facts'] or ' nothing special.'}\n\n"
                                             f"Continue: {it['text'].strip()}"}]
         head = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
         texts.append(head + it["text"].strip())
@@ -285,8 +285,8 @@ def main():
         runs = {"npc": ([it["text"] for it in chunk], W, state),
                 "base": ([it["text"] for it in chunk], zW, zs),
                 "icl": (["".join(it["life"]) + it["text"] for it in chunk], zW, zs),
-                "summary": ([it["summary"] + it["text"] for it in chunk], zW, zs),
-                "summary_fs": ([V.DEMOS + it["summary"] + it["text"] for it in chunk], zW, zs)}
+                "summary": ([it["facts"] + it["text"] for it in chunk], zW, zs),
+                "summary_fs": ([V.DEMOS + it["facts"] + it["text"] for it in chunk], zW, zs)}
         for key, (texts, w, s) in runs.items():
             new = generate(agent, tok, texts, w, s, args.max_new, gen, args.temp)
             for it, n in zip(chunk, new):
