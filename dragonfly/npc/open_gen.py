@@ -15,6 +15,8 @@ about one of the two people, or about a stranger, while calm, afraid or hungry. 
     summary  the plain LM with what the NPC knows and feels said in plain words before the prompt
              (village.summary_text): the ceiling a summary-reading teacher sets for distillation
     summary_fs   the same after worked examples (village.DEMOS): a teacher told how to say its stance
+    chat-<model> a chat model (--chat, any tokenizer) told the summary and asked to continue the prompt
+             in character: the ceiling of a stronger teacher for sequence-level distillation
 
 A judge (another base model, few-shot, checked on hand-written lines first) labels each prompt +
 continuation friendly / neutral / suspicious / afraid. Expected: kind -> friendly, cheat -> suspicious,
@@ -174,6 +176,35 @@ def repeats(words):
     return len(grams) != len(set(grams))
 
 
+CHAT_SYSTEM = ("You are a villager in a story. The user tells you what you know and how you feel, then gives the "
+               "start of a line. Continue that line in your own words, in character, in one short sentence. Let "
+               "what you know about the person and how you feel show.")
+
+
+@torch.no_grad()
+def chat_generate(name, items, max_new, temp, seed):
+    """Continuations from a chat model: the summary in the user turn, the prompt pre-filled in its reply."""
+    tok = AutoTokenizer.from_pretrained(name)
+    tok.padding_side = "left"
+    lm = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16).cuda().eval()
+    texts = []
+    for it in items:
+        msgs = [{"role": "system", "content": CHAT_SYSTEM},
+                {"role": "user", "content": f"What you know and feel:{it['summary'] or ' nothing special.'}\n\n"
+                                            f"Continue: {it['text'].strip()}"}]
+        head = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        texts.append(head + it["text"].strip())
+    torch.manual_seed(seed)
+    out = []
+    for i in range(0, len(texts), 32):
+        enc = tok(texts[i:i + 32], return_tensors="pt", padding=True, add_special_tokens=False).to("cuda")
+        gen = lm.generate(**enc, max_new_tokens=max_new, do_sample=True, temperature=temp, top_p=1.0, top_k=0,
+                          pad_token_id=tok.pad_token_id)
+        out += tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+    del lm; gc.collect(); torch.cuda.empty_cache()
+    return out
+
+
 class Judge:
     def __init__(self, name):
         self.tok = AutoTokenizer.from_pretrained(name)
@@ -236,6 +267,7 @@ def main():
     ap.add_argument("--max_new", type=int, default=32)
     ap.add_argument("--temp", type=float, default=0.7)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--chat", default="", help="comma-separated chat models to add as teachers (chat-<name>)")
     ap.add_argument("--out")
     args = ap.parse_args()
     rng = random.Random(args.seed)
@@ -260,7 +292,14 @@ def main():
             for it, n in zip(chunk, new):
                 it[key] = {"text": cut(tok.decode(n, skip_special_tokens=True), it["prompt"])}
         print(f"generated {i + len(chunk)}/{len(items)}", flush=True)
-    for key in METHODS:
+    methods = list(METHODS)
+    for name in filter(None, args.chat.split(",")):
+        key = "chat-" + name.split("/")[-1]
+        methods.append(key)
+        for it, t in zip(items, chat_generate(name, items, args.max_new, args.temp, args.seed)):
+            it[key] = {"text": cut(t, it["prompt"])}
+        print("generated", key, flush=True)
+    for key in methods:
         conts = [(" " + it[key]["text"] if it["prompt"] == "act" and it[key]["text"] else it[key]["text"]) for it in items]
         nll = plain_nll(agent, tok, [it["text"] for it in items], conts)
         for it, v in zip(items, nll):
@@ -271,13 +310,13 @@ def main():
     check = judge([t for t, _ in JUDGE_CHECK])
     judge_acc = sum(p == l for p, (_, l) in zip(check, JUDGE_CHECK)) / len(JUDGE_CHECK)
     print(f"judge on hand-written lines: {judge_acc:.3f}", [(l, p) for p, (_, l) in zip(check, JUDGE_CHECK) if p != l])
-    for key in METHODS:
+    for key in methods:
         labels = judge([(it["text"] + (" " if it["prompt"] == "act" else "") + it[key]["text"]
                          + ("" if it["prompt"] == "act" else '"')).strip() for it in items])
         for it, lab in zip(items, labels):
             it[key]["label"] = lab
     res = {"ckpt": args.ckpt, "args": vars(args), "judge_check": round(judge_acc, 3),
-           "methods": {k: summarize(items, k) for k in METHODS}, "items": items}
+           "methods": {k: summarize(items, k) for k in methods}, "items": items}
     for k, v in res["methods"].items():
         print(k, {kk: vv for kk, vv in v.items() if kk not in ("labels",)})
     if args.out:
