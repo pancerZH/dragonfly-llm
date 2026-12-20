@@ -226,6 +226,7 @@ def pick_other(rng, cast, life):
     return rng.choice(others) if others and rng.random() < 0.7 else rng.choice(cast)
 
 
+HUNGRY_TRADE = 0.4  # share of trades that put a known person against a strong hunger
 MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own read can answer
 
 
@@ -250,7 +251,7 @@ def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
             n = pick_other(rng, cast, life)  # may be a stranger: fear decides
             life.steps.append(meet(rng, split, n, known.get(n), s))
         elif r < 0.82:
-            if known and rng.random() < 0.4:  # memory meets a strong hunger: brutes and cheats are refused
+            if known and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused
                 n = rng.choice(list(known))     # even when starving, kind people are bought from when hungry
                 s = (rng.choice((-1, 1)) * rng.uniform(0.4, 1.0), s[F], s[A])
             else:

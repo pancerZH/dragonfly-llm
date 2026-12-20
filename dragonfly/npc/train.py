@@ -115,6 +115,8 @@ def main():
     ap.add_argument("--min_cast", type=int, default=2, help="village: fewest villagers in a life")
     ap.add_argument("--drive_dropout", type=float, default=0.0,
                     help="village: chance that a step's drives rest at 0 (all, and each one alone)")
+    ap.add_argument("--hungry_trade", type=float, default=0.4,
+                    help="village: share of trades with a known person under strong hunger (memory must veto it)")
     ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster on Qwen3; on Qwen3.5 it mainly saves memory for bigger batches)")
     ap.add_argument("--gate_lr_mult", type=float, default=1.0,
                     help="lr multiplier for the write gate: at full lr Adam can drive it shut in ~50 steps, for good")
@@ -131,6 +133,8 @@ def main():
         world.MIN_CAST = args.min_cast
     if hasattr(world, "DRIVE_DROPOUT"):
         world.DRIVE_DROPOUT = args.drive_dropout
+    if hasattr(world, "HUNGRY_TRADE"):
+        world.HUNGRY_TRADE = args.hungry_trade
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
