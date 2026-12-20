@@ -123,6 +123,8 @@ class NPCAgent(nn.Module):
             self._ple.append(self.body.embed_tokens_per_layer)
             del self.body.embed_tokens_per_layer
         use_torch_conv_if_wide(self.lm)
+        # Gemma scales its embeddings by sqrt(d) (to rms ~1, vs ~0.02 elsewhere): scale the read alike
+        self.read_scale = float(getattr(self.body.embed_tokens, "scalar_embed_scale", 1.0))
         d = getattr(self.lm.config, "text_config", self.lm.config).hidden_size
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
@@ -181,7 +183,7 @@ class NPCAgent(nn.Module):
         the memory read per token (diagnostics: read only at the name, or everywhere but there)."""
         x0, extra = self.embed(ids)
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
-        read = torch.bmm(u, W) @ self.v_concept
+        read = torch.bmm(u, W) @ self.v_concept * self.read_scale
         if read_keep is not None:
             read = read * read_keep[..., None]
         x = x0 + read.to(x0.dtype)
