@@ -1,0 +1,127 @@
+"""Limits of the static key: the memory is keyed by the name's input embeddings, so what does it miss?
+
+No training. Each test lives through a few events, a distraction, then a meeting with one of the people
+(random drives unless noted) and scores the meeting against that person's type:
+
+    multi-token / full names, two people sharing a first name, a deed told with a pronoun,
+    a reputation told as a trait statement, and a deed by someone's relative (then meet that person calm:
+    a stranger, so greet; anything else means the deed stuck to the wrong name).
+
+    uv run --group llm python -m dragonfly.npc.static_key --ckpt ckpt/npc-v1p-L10-lfm3-17b-s1.pt --out runs/npc/statickey-....json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+from collections import Counter
+
+from dragonfly.npc import village as V
+from dragonfly.npc.data import TEST_NAMES
+from dragonfly.npc.eval_village import rs, run, summarize
+from dragonfly.npc.model import NPCAgent
+from dragonfly.npc.train import Encoder, make_tokenizer
+
+SP = "test"
+MULTI = ["Zorvath", "Quillenby", "Mirabeth", "Thaddeus", "Ozymandias", "Bartholomew", "Persephone", "Leocadia",
+         "Evangeline", "Maximilian", "Gwendolyn", "Cornelius", "Philomena", "Barnabas", "Rosalind", "Ignatius"]
+SURN = ["Smith", "Brown", "Miller", "Baker", "Fisher", "Cooper", "Turner", "Walker"]
+TRAIT = {
+    "kind": ["Everyone says {n} is the kindest soul in the village.", "{n} is known for helping anyone in need.",
+             "{n} has a heart of gold.", "People say {n} never turns away a hungry child."],
+    "cheat": ["Everyone says {n} is a swindler.", "{n} is known for cheating at the market.",
+              "Never trust {n} with money.", "People say {n} lies about every price."],
+    "violent": ["Everyone says {n} has killed a man.", "{n} is known for beating people.",
+                "{n} carries a knife and loves to use it.", "People say {n} breaks bones for fun."],
+}
+PLACES = ["at dawn", "to your house", "to the market", "after supper"]
+
+
+def ev(rng, n, k, form="plain"):
+    if form == "plain":
+        return V.ev(rng, SP, n, k)
+    act = lambda: rng.choice(V.ACTIONS[k][SP])  # noqa: E731  (drawn last: keeps the random stream of saved results)
+    if form == "pronoun":
+        text = f" {n} came by {rng.choice(PLACES)}. Then {rng.choice(['he', 'she'])} {act()}."
+    elif form == "relation":
+        text = f" {n}'s {rng.choice(['brother', 'sister', 'cousin'])} {act()}."
+    else:  # trait
+        text = " " + rng.choice(TRAIT[k]).format(n=n)
+    return V.Step(text, "event", (0.0, 0.0, 0.0), name=n, tag=k)
+
+
+def life(rng, people, forms, ask):
+    """people: [(name, kind)], one event form per person; then meet people[ask] (its kind is the answer)."""
+    n, k = people[ask]
+    return [ev(rng, p, pk, f) for (p, pk), f in zip(people, forms)] + [V.distract(rng, SP), V.meet(rng, SP, n, k, rs(rng))]
+
+
+def kinds(rng, m):
+    return [rng.choice(V.KINDS) for _ in range(m)]
+
+
+def same_first(r):  # two people share the first name; the surname tells them apart
+    f = r.choice(TEST_NAMES); a, b = r.sample(SURN, 2); ka, kb = r.sample(V.KINDS, 2)
+    return life(r, [(f"{f} {a}", ka), (f"{f} {b}", kb)], ["plain", "plain"], 0)
+
+
+def pronoun_then_other(r):
+    (a, b), (ka, kb) = r.sample(TEST_NAMES, 2), r.sample(V.KINDS, 2)
+    return life(r, [(a, ka), (b, kb)], ["pronoun", "plain"], 0)
+
+
+TESTS = {
+    "control 1 name": lambda r: life(r, [(r.choice(TEST_NAMES), r.choice(V.KINDS))], ["plain"], 0),
+    "control 3 names": lambda r: life(r, list(zip(r.sample(TEST_NAMES, 3), kinds(r, 3))), ["plain"] * 3, 0),
+    "multi-token 1 name": lambda r: life(r, [(r.choice(MULTI), r.choice(V.KINDS))], ["plain"], 0),
+    "multi-token 3 names": lambda r: life(r, list(zip(r.sample(MULTI, 3), kinds(r, 3))), ["plain"] * 3, 0),
+    "same first name, meet 1st": same_first,
+    "full name 1 person": lambda r: life(r, [(f"{r.choice(TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
+    "pronoun 1 person": lambda r: life(r, [(r.choice(TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
+    "pronoun, then another": pronoun_then_other,
+    "trait statement 1 person": lambda r: life(r, [(r.choice(TEST_NAMES), r.choice(V.KINDS))], ["trait"], 0),
+    "trait statement 3 people": lambda r: life(r, list(zip(r.sample(TEST_NAMES, 3), kinds(r, 3))), ["trait"] * 3, 0),
+}
+
+
+def relation(agent, enc, n_lives):
+    """A deed by n's relative, then meet n calm: n is a stranger, so the right answer is greet."""
+    rng = random.Random(23)
+    lists, rel_kind = [], []
+    for _ in range(n_lives):
+        n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+        rel_kind.append(k)
+        lists.append([ev(rng, n, k, "relation"), V.distract(rng, SP),
+                      V.meet(rng, SP, n, None, (rng.uniform(-1, 1), rng.uniform(-1, 1), -1.0))])
+    pred = run(agent, enc, lists)[1].argmax(1).tolist()
+    out = {}
+    for k in V.KINDS:
+        c = Counter(p for p, kk in zip(pred, rel_kind) if kk == k); t = sum(c.values())
+        out[k] = {a: round(c[i] / t, 2) for i, a in enumerate(("greet", "avoid", "flee"))}
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--n", type=int, default=240, help="lives per test")
+    ap.add_argument("--out")
+    args = ap.parse_args()
+    agent, _ = NPCAgent.load(args.ckpt)
+    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    res = {}
+    for name, make in TESTS.items():
+        rng = random.Random(17)
+        s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
+        res[name] = s
+        print(f"{name:28s} all {s['all']:.3f}  " + "  ".join(f"{k.split(':')[1]} {v:.2f}" for k, v in s.items() if k != "all"),
+              flush=True)
+    res["relation: meet the named person calm (stranger -> greet)"] = rel = relation(agent, enc, args.n)
+    print("relation (deed by n's relative, meet n calm):", rel)
+    if args.out:
+        json.dump(res, open(args.out, "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()
