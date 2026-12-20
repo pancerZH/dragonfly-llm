@@ -97,3 +97,17 @@ def test_crowd_probes_ask_for_the_latest_type_seen():
                 t for t, s in enumerate(streams[p.agent][:p.t]) if s is seen[-1])
         else:
             assert not seen and p.step.label == (1 if p.step.state[2] > 0 else 0)
+
+
+def test_soft_prefix_equals_the_same_embeddings_as_tokens():
+    agent = tiny_agent()
+    ids, mask, last, cand = batch()
+    pre = torch.tensor([5, 9])
+    full_ids = torch.cat([pre.expand(3, -1), ids], 1)
+    full_mask = torch.cat([torch.ones(3, 2, dtype=torch.long), mask], 1)
+    with torch.no_grad():
+        lg, _, _ = agent.step(ids, mask, last, cand, torch.full((3, 3), 0.5), agent.init_W(3, "cpu"), write=False,
+                              prefix=agent.lm.get_input_embeddings()(pre))
+        ref, _, _ = agent.step(full_ids, full_mask, last + 2, cand, torch.full((3, 3), 0.5), agent.init_W(3, "cpu"),
+                               write=False)
+    assert torch.allclose(lg, ref, atol=1e-5)

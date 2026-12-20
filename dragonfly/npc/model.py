@@ -177,11 +177,17 @@ class NPCAgent(nn.Module):
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
     def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False,
-             read_keep=None):
+             read_keep=None, prefix=None):
         """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
         (and the final hidden states of every position when `return_hidden`). `read_keep` (B, T) scales
-        the memory read per token (diagnostics: read only at the name, or everywhere but there)."""
+        the memory read per token (diagnostics: read only at the name, or everywhere but there). `prefix`
+        (P, d): learned input embeddings put before the text (the trained-prompt ICL baseline)."""
         x0, extra = self.embed(ids)
+        if prefix is not None:
+            assert not self._ple, "per-layer embeddings have no rows for a soft prompt"
+            B, P = ids.size(0), prefix.size(0)
+            x0 = torch.cat([prefix.to(x0.dtype).expand(B, -1, -1), x0], 1)
+            mask, last_idx = torch.cat([mask.new_ones(B, P), mask], 1), last_idx + P
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
         read = torch.bmm(u, W) @ self.v_concept * self.read_scale
         if read_keep is not None:
