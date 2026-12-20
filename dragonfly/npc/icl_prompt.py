@@ -37,6 +37,7 @@ def main():
     ap.add_argument("--k_steps", type=int, default=16)
     ap.add_argument("--lives", type=int, default=16, help="lives sampled per step")
     ap.add_argument("--batch_size", type=int, default=64, help="queries per step")
+    ap.add_argument("--micro", type=int, default=16, help="queries per forward pass (gradient accumulation)")
     ap.add_argument("--steps", type=int, default=1500)
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--min_cast", type=int, default=1)
@@ -60,20 +61,24 @@ def main():
     for it in range(args.steps):
         qs = [q for _ in range(args.lives) for q in queries(V.sample_life(rng, args.k_steps, "train"))]
         qs = rng.sample(qs, min(args.batch_size, len(qs)))
-        b = enc.batch(qs)
-        logits, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"],
-                                  agent.init_W(len(qs), dev), write=False, prefix=prefix)
-        logits = logits.masked_fill(~b["cand_mask"], -1e9)
-        loss = F.cross_entropy(logits, b["label"])
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        loss, hits, tags = 0.0, [], []
+        for i in range(0, len(qs), args.micro):
+            b = enc.batch(qs[i:i + args.micro])
+            logits, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"],
+                                      agent.init_W(len(b["label"]), dev), write=False, prefix=prefix)
+            logits = logits.masked_fill(~b["cand_mask"], -1e9)
+            part = F.cross_entropy(logits, b["label"], reduction="sum") / len(qs)
+            part.backward()
+            loss += float(part.detach())
+            hits += (logits.argmax(1) == b["label"]).tolist(); tags += b["tags"]
         torch.nn.utils.clip_grad_norm_([prefix], 1.0)
         opt.step(); sched.step()
         if it % 50 == 0 or it == args.steps - 1:
             acc = {}
-            for tag, hit in zip(b["tags"], (logits.argmax(1) == b["label"]).tolist()):
+            for tag, hit in zip(tags, hits):
                 a = acc.setdefault(tag, [0, 0]); a[0] += hit; a[1] += 1
-            row = {"it": it, "ce": round(float(loss), 4), "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
+            row = {"it": it, "ce": round(loss, 4), "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
                    "sec": round(time.time() - t0, 1)}
             log.append(row)
             print(json.dumps(row), flush=True)
