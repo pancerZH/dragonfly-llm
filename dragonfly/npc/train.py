@@ -102,6 +102,7 @@ def main():
     ap.add_argument("--state_channels", type=int, default=4)
     ap.add_argument("--k_steps", type=int, default=16)
     ap.add_argument("--batch_size", type=int, default=16)
+    ap.add_argument("--accum", type=int, default=1, help="micro-batches of batch_size per optimizer step")
     ap.add_argument("--steps", type=int, default=2000)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--write_cost", type=float, default=0.01)
@@ -158,29 +159,30 @@ def main():
     )
     log, t0 = [], time.time()
     for it in range(args.steps):
-        lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
-        out, _ = run_lives(agent, enc, lives, grad=True, kl=args.lm_kl > 0, kl_ref=args.lm_kl_ref)
-        ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
-        acc = {}
-        for logits, b, gsum, dW, kl in out:
-            if kl is not None:
-                klv = klv + kl / len(out)
-            lab = b["label"] >= 0
-            if lab.any():
-                ce_sum = ce_sum + F.cross_entropy(logits[lab], b["label"][lab], reduction="sum")
-                n_lab += int(lab.sum())
-                hit = (logits.argmax(1) == b["label"]).tolist()
-                for i in lab.nonzero().flatten().tolist():
-                    a = acc.setdefault(b["tags"][i], [0, 0]); a[0] += hit[i]; a[1] += 1
-            wc = wc + gsum.mean()
-            if b["quiet"].any():
-                qc = qc + dW[b["quiet"]].sum(); n_q += int(b["quiet"].sum())
-        ce = ce_sum / max(1, n_lab)
-        w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
-        w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-        loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + args.lm_kl * klv
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        for _ in range(args.accum):
+            lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
+            out, _ = run_lives(agent, enc, lives, grad=True, kl=args.lm_kl > 0, kl_ref=args.lm_kl_ref)
+            ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
+            acc = {}
+            for logits, b, gsum, dW, kl in out:
+                if kl is not None:
+                    klv = klv + kl / len(out)
+                lab = b["label"] >= 0
+                if lab.any():
+                    ce_sum = ce_sum + F.cross_entropy(logits[lab], b["label"][lab], reduction="sum")
+                    n_lab += int(lab.sum())
+                    hit = (logits.argmax(1) == b["label"]).tolist()
+                    for i in lab.nonzero().flatten().tolist():
+                        a = acc.setdefault(b["tags"][i], [0, 0]); a[0] += hit[i]; a[1] += 1
+                wc = wc + gsum.mean()
+                if b["quiet"].any():
+                    qc = qc + dW[b["quiet"]].sum(); n_q += int(b["quiet"].sum())
+            ce = ce_sum / max(1, n_lab)
+            w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
+            w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
+            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + args.lm_kl * klv
+            (loss / args.accum).backward()
         torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
         opt.step(); sched.step()
         if it % args.log_every == 0 or it == args.steps - 1:
