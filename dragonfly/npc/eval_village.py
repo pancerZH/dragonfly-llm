@@ -110,8 +110,14 @@ def name_read(agent, enc, rng, m, n=240, bs=60):
             meets.append(V.meet(rng, SP, names[0], kinds[0], rs(rng)))
         _, W = run_lives(agent, enc, evs)
         b = enc.batch(meets)
-        name_ids = torch.tensor([enc.tok(" " + mt.name, add_special_tokens=False)["input_ids"][0] for mt in meets], device=W.device)
-        is_name = (b["ids"] == name_ids[:, None]).float() * b["mask"]
+        is_name = torch.zeros_like(b["mask"], dtype=torch.float)
+        for j, mt in enumerate(meets):  # every token of the name: bases that compose a multi-token key need them all
+            nid = enc.tok(" " + mt.name, add_special_tokens=False)["input_ids"]
+            row = b["ids"][j].tolist()
+            for t in range(len(row) - len(nid) + 1):
+                if row[t:t + len(nid)] == nid:
+                    is_name[j, t:t + len(nid)] = 1.0
+        is_name = is_name * b["mask"]
         for k, keep in (("full", None), ("name_only", is_name), ("no_name", b["mask"].float() - is_name)):
             lg, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=False,
                                   read_keep=keep)
