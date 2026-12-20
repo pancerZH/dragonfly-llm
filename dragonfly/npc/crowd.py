@@ -182,7 +182,9 @@ def report(probes, hits):
         lo = hi
     lo = 1
     for hi in KNOWN_BINS:
-        res[f"known_n[{lo},{hi if hi < 10**9 else 'inf'}]"] = acc(lambda p, lo=lo, hi=hi: known(p) and lo <= p.n_known <= hi)
+        tag = f"[{lo},{hi if hi < 10**9 else 'inf'}]"
+        res["known_n" + tag] = acc(lambda p, lo=lo, hi=hi: known(p) and lo <= p.n_known <= hi)
+        res["stranger_n" + tag] = acc(lambda p, lo=lo, hi=hi: not known(p) and lo <= p.n_known <= hi)
         lo = hi + 1
     res["known_by_t"] = {t: acc(lambda p, t=t: known(p) and p.t == t)["acc"] for t in sorted({p.t for p in probes})}
     return res
