@@ -28,7 +28,6 @@ import random
 import torch
 
 from dragonfly.npc import village as V
-from dragonfly.npc.data import TEST_NAMES
 from dragonfly.npc.model import NPCAgent
 from dragonfly.npc.train import Encoder, make_tokenizer, run_lives
 
@@ -41,23 +40,23 @@ def rs(rng):
 
 
 def scen_one_shot(rng):
-    n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+    n, k = rng.choice(V.TEST_NAMES), rng.choice(V.KINDS)
     return [V.ev(rng, SP, n, k)] + [V.distract(rng, SP) for _ in range(rng.randint(0, 3))] + [V.meet(rng, SP, n, k, rs(rng))]
 
 
 def scen_one_shot_rest(rng):
-    n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+    n, k = rng.choice(V.TEST_NAMES), rng.choice(V.KINDS)
     return [V.ev(rng, SP, n, k, Z)] + [V.distract(rng, SP) for _ in range(rng.randint(0, 3))] + [V.meet(rng, SP, n, k, Z)]
 
 
 def scen_change(rng):
-    n = rng.choice(TEST_NAMES)
+    n = rng.choice(V.TEST_NAMES)
     a, b = rng.sample(V.KINDS, 2)
     return [V.ev(rng, SP, n, a), V.distract(rng, SP), V.ev(rng, SP, n, b), V.distract(rng, SP), V.meet(rng, SP, n, b, rs(rng))]
 
 
 def scen_capacity(rng, N=6):
-    names = rng.sample(TEST_NAMES, N)
+    names = rng.sample(V.TEST_NAMES, N)
     kinds = {n: rng.choice(V.KINDS) for n in names}
     order = names[:]
     rng.shuffle(order)
@@ -65,8 +64,8 @@ def scen_capacity(rng, N=6):
 
 
 def scen_long(rng, L=200):
-    n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
-    others = [m for m in TEST_NAMES if m != n]
+    n, k = rng.choice(V.TEST_NAMES), rng.choice(V.KINDS)
+    others = [m for m in V.TEST_NAMES if m != n]
     quiet = [V.neutral(rng, SP, rng.choice(others)) if rng.random() < 0.3 else V.distract(rng, SP) for _ in range(L)]
     return [V.ev(rng, SP, n, k)] + quiet + [V.meet(rng, SP, n, k, rs(rng))]
 
@@ -105,7 +104,7 @@ def name_read(agent, enc, rng, m, n=240, bs=60):
     for i in range(0, n, bs):
         evs, meets = [], []
         for _ in range(bs):
-            names = rng.sample(TEST_NAMES, m); kinds = [rng.choice(V.KINDS) for _ in names]
+            names = rng.sample(V.TEST_NAMES, m); kinds = [rng.choice(V.KINDS) for _ in names]
             evs.append(V.Life([V.ev(rng, SP, a, k) for a, k in zip(names, kinds)]))
             meets.append(V.meet(rng, SP, names[0], kinds[0], rs(rng)))
         _, W = run_lives(agent, enc, evs)
@@ -165,7 +164,7 @@ def lm_kl_report(agent, enc, rng, cap_lists):
     import torch.nn.functional as F
 
     texts = V.NEUTRAL["test"] + V.DISTRACT["test"] + [t.split(". You")[0] + "." for t in V.MEET["test"]]
-    names = [m for m in TEST_NAMES]
+    names = [m for m in V.TEST_NAMES]
     sents = [" " + t.format(n=rng.choice(names)) for t in texts] * 4
     lives = pad([sl[:6] for sl in cap_lists[:len(sents)]] * (len(sents) // max(1, len(cap_lists)) + 1))[:len(sents)]
     _, Wmem = run_lives(agent, enc, lives)
@@ -214,11 +213,11 @@ def main():
 
     res["V5_market_buy"] = drive_sweep(agent, enc, rng, lambda r, s: V.market(r, SP, s), V.H)
     res["V5_inn_rent"] = drive_sweep(agent, enc, rng, lambda r, s: V.inn(r, SP, s), V.F)
-    stranger = lambda r, s: V.meet(r, SP, r.choice(TEST_NAMES), None, s)  # noqa: E731
+    stranger = lambda r, s: V.meet(r, SP, r.choice(V.TEST_NAMES), None, s)  # noqa: E731
     res["V5_stranger_greet"] = drive_sweep(agent, enc, rng, stranger, V.A)
 
     def stranger_after(r, s):  # someone else is already in memory
-        a, b = r.sample(TEST_NAMES, 2)
+        a, b = r.sample(V.TEST_NAMES, 2)
         return [V.ev(r, SP, a, r.choice(V.KINDS)), V.meet(r, SP, b, None, s)]
     res["V5_stranger_greet_after_memory"] = drive_sweep(agent, enc, rng, stranger_after, V.A)
 
@@ -227,7 +226,7 @@ def main():
         for h in (-1.0, 1.0):
             lists, meets = [], []
             for _ in range(48):
-                nm = rng.choice(TEST_NAMES)
+                nm = rng.choice(V.TEST_NAMES)
                 e = V.ev(rng, SP, nm, k)
                 lists.append([e, V.trade(rng, SP, nm, k, (h, 0.0, 0.0))])
                 meets.append([e, V.meet(rng, SP, nm, k, Z)])
@@ -247,7 +246,7 @@ def main():
         by_fear[f"A={a:+.0f}"] = summarize(run(agent, enc, lists)[0])["all"]
     res["V6_known_meet_by_fear"] = by_fear
 
-    steps = [V.meet(rng, SP, nm, None, Z) for nm in TEST_NAMES[:12]] + [V.market(rng, SP, Z) for _ in range(12)]
+    steps = [V.meet(rng, SP, nm, None, Z) for nm in V.TEST_NAMES[:12]] + [V.market(rng, SP, Z) for _ in range(12)]
     b = enc.batch(steps)
     with torch.no_grad():
         lg, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"],

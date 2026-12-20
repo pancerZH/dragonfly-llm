@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 from dragonfly.core import metabolic_write_weight
-import importlib
+from dragonfly.npc import village as world
 from dragonfly.npc.model import NPCAgent, NPCConfig
 
 QUIET = ("neutral", "distract")
@@ -96,7 +96,6 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_re
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3-0.6B-Base")
-    ap.add_argument("--world", default="data", help="dragonfly.npc.<world>: data (v0) or village (v1)")
     ap.add_argument("--split_layer", type=int, default=10)
     ap.add_argument("--concept_dim", type=int, default=8)
     ap.add_argument("--state_channels", type=int, default=4)
@@ -114,11 +113,11 @@ def main():
     ap.add_argument("--lm_kl_delay", type=int, default=0, help="step the KL starts ramping in (over write_cost_ramp)")
     ap.add_argument("--lm_kl_ref", default="plain", choices=("plain", "memory"),
                     help="KL against the plain LM, or against the NPC with the same memory at s0 (drives only)")
-    ap.add_argument("--min_cast", type=int, default=2, help="village: fewest villagers in a life")
+    ap.add_argument("--min_cast", type=int, default=2, help="fewest villagers in a life")
     ap.add_argument("--drive_dropout", type=float, default=0.0,
-                    help="village: chance that a step's drives rest at 0 (all, and each one alone)")
+                    help="chance that a step's drives rest at 0 (all, and each one alone)")
     ap.add_argument("--hungry_trade", type=float, default=0.4,
-                    help="village: share of trades with a known person under strong hunger (memory must veto it)")
+                    help="share of trades with a known person under strong hunger (memory must veto it)")
     ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster on Qwen3; on Qwen3.5 it mainly saves memory for bigger batches)")
     ap.add_argument("--gate_lr_mult", type=float, default=1.0,
                     help="lr multiplier for the write gate: at full lr Adam can drive it shut in ~50 steps, for good")
@@ -130,13 +129,7 @@ def main():
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     dev = "cuda"
-    world = importlib.import_module(f"dragonfly.npc.{args.world}")
-    if hasattr(world, "MIN_CAST"):
-        world.MIN_CAST = args.min_cast
-    if hasattr(world, "DRIVE_DROPOUT"):
-        world.DRIVE_DROPOUT = args.drive_dropout
-    if hasattr(world, "HUNGRY_TRADE"):
-        world.HUNGRY_TRADE = args.hungry_trade
+    world.MIN_CAST, world.DRIVE_DROPOUT, world.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)

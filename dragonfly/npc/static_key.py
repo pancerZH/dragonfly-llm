@@ -18,7 +18,6 @@ import random
 from collections import Counter
 
 from dragonfly.npc import village as V
-from dragonfly.npc.data import TEST_NAMES
 from dragonfly.npc.eval_village import rs, run, summarize
 from dragonfly.npc.model import NPCAgent
 from dragonfly.npc.train import Encoder, make_tokenizer
@@ -62,26 +61,26 @@ def kinds(rng, m):
 
 
 def same_first(r):  # two people share the first name; the surname tells them apart
-    f = r.choice(TEST_NAMES); a, b = r.sample(SURN, 2); ka, kb = r.sample(V.KINDS, 2)
+    f = r.choice(V.TEST_NAMES); a, b = r.sample(SURN, 2); ka, kb = r.sample(V.KINDS, 2)
     return life(r, [(f"{f} {a}", ka), (f"{f} {b}", kb)], ["plain", "plain"], 0)
 
 
 def pronoun_then_other(r):
-    (a, b), (ka, kb) = r.sample(TEST_NAMES, 2), r.sample(V.KINDS, 2)
+    (a, b), (ka, kb) = r.sample(V.TEST_NAMES, 2), r.sample(V.KINDS, 2)
     return life(r, [(a, ka), (b, kb)], ["pronoun", "plain"], 0)
 
 
 TESTS = {
-    "control 1 name": lambda r: life(r, [(r.choice(TEST_NAMES), r.choice(V.KINDS))], ["plain"], 0),
-    "control 3 names": lambda r: life(r, list(zip(r.sample(TEST_NAMES, 3), kinds(r, 3))), ["plain"] * 3, 0),
+    "control 1 name": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["plain"], 0),
+    "control 3 names": lambda r: life(r, list(zip(r.sample(V.TEST_NAMES, 3), kinds(r, 3))), ["plain"] * 3, 0),
     "multi-token 1 name": lambda r: life(r, [(r.choice(MULTI), r.choice(V.KINDS))], ["plain"], 0),
     "multi-token 3 names": lambda r: life(r, list(zip(r.sample(MULTI, 3), kinds(r, 3))), ["plain"] * 3, 0),
     "same first name, meet 1st": same_first,
-    "full name 1 person": lambda r: life(r, [(f"{r.choice(TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
-    "pronoun 1 person": lambda r: life(r, [(r.choice(TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
+    "full name 1 person": lambda r: life(r, [(f"{r.choice(V.TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
+    "pronoun 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
     "pronoun, then another": pronoun_then_other,
-    "trait statement 1 person": lambda r: life(r, [(r.choice(TEST_NAMES), r.choice(V.KINDS))], ["trait"], 0),
-    "trait statement 3 people": lambda r: life(r, list(zip(r.sample(TEST_NAMES, 3), kinds(r, 3))), ["trait"] * 3, 0),
+    "trait statement 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["trait"], 0),
+    "trait statement 3 people": lambda r: life(r, list(zip(r.sample(V.TEST_NAMES, 3), kinds(r, 3))), ["trait"] * 3, 0),
 }
 
 
@@ -90,7 +89,7 @@ def relation(agent, enc, n_lives):
     rng = random.Random(23)
     lists, rel_kind = [], []
     for _ in range(n_lives):
-        n, k = rng.choice(TEST_NAMES), rng.choice(V.KINDS)
+        n, k = rng.choice(V.TEST_NAMES), rng.choice(V.KINDS)
         rel_kind.append(k)
         lists.append([ev(rng, n, k, "relation"), V.distract(rng, SP),
                       V.meet(rng, SP, n, None, (rng.uniform(-1, 1), rng.uniform(-1, 1), -1.0))])

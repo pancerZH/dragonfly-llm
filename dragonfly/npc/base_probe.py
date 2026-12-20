@@ -18,7 +18,6 @@ import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dragonfly.npc import village as V
-from dragonfly.npc.data import TEST_NAMES, TRAIN_NAMES
 from dragonfly.npc.model import use_torch_conv_if_wide
 
 DEPTHS = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85]
@@ -26,7 +25,7 @@ DEPTHS = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85]
 
 def sentences(rng, asplit, n):
     psplit = "train" if asplit == "train" else "test"
-    names = TRAIN_NAMES if asplit == "train" else TEST_NAMES
+    names = V.TRAIN_NAMES if asplit == "train" else V.TEST_NAMES
     xs, ys, acts = [], [], []
     for _ in range(n):
         k = rng.randrange(3); a = rng.choice(V.ACTIONS[V.KINDS[k]][asplit])

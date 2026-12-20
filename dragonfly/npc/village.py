@@ -17,7 +17,19 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from dragonfly.npc.data import FOODS, TEST_NAMES, TRAIN_NAMES
+NAMES = (
+    "Anna David Maria John Sarah Peter Laura Mark Emma James Lucy Paul Kate Tom Alice Jack Rose Ben "
+    "Grace Sam Clara Leo Nina Max Eva Hugo Iris Owen Ruth Adam Lily Noah Mia Liam Ella Ryan Zoe Ivan "
+    "Omar Raj Diego Sofia Elena Marco Felix Oscar Victor Helen Irene Martin Carl Edgar Frank Gloria "
+    "Henry Isaac Jonas Karl Linda Monica Nora Otto Pablo Quinn Rita Simon Tina Vera Walter Xavier Zack "
+    "Bruno Dante Elsa Fiona Gina Hector Julia Kevin Lena Milo Olive Pedro Rosa Tara Uma Vince Amir "
+    "Bella Cyrus Daisy Ethan George Hazel Ian Jade Kyle Luna Mason Petra Ralph Stella Theo Violet Wade "
+    "Abel Colin Eric Gavin Holly Joel Kara Lars Mona Ned Reed Sage Troy"
+).split()  # all single tokens (with a leading space) in the Qwen3 tokenizer
+TEST_NAMES = NAMES[4::5]
+TRAIN_NAMES = [n for n in NAMES if n not in TEST_NAMES]
+FOODS = {"train": ["bread", "apples", "soup", "cheese", "fish", "eggs", "rice"],
+         "test": ["dumplings", "berries", "honey cakes", "pie"]}
 
 KINDS = ("kind", "cheat", "violent")
 # "{n} <action>." with an optional time/place prefix; actions and prefixes both have held-out splits

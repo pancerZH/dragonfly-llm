@@ -21,7 +21,6 @@ from dataclasses import dataclass
 import torch
 
 from dragonfly.npc import village as V
-from dragonfly.npc.data import TEST_NAMES
 from dragonfly.npc.model import NPCAgent
 from dragonfly.npc.train import Encoder, make_tokenizer
 
@@ -45,7 +44,7 @@ class Probe:
 def make_crowd(rng, n_agents, T, P, every, p_event, p_mention, p_change, k_known):
     streams, probes = [], []
     for i in range(n_agents):
-        pop = rng.sample(TEST_NAMES, P)
+        pop = rng.sample(V.TEST_NAMES, P)
         types = {n: rng.choice(V.KINDS) for n in pop}
         last, kinds_seen, mentioned, steps = {}, {}, set(), []
         for t in range(T):
@@ -75,7 +74,7 @@ def probe_at(rng, i, t, last, kinds_seen, mentioned, k_known):
     for n in rng.sample(sorted(last), min(k_known, len(last))):
         out.append(Probe(i, t, V.meet(rng, SP, n, last[n][1], Z), "known", t - last[n][0], len(last),
                          len(kinds_seen[n]) > 1))
-    strangers = [n for n in TEST_NAMES if n not in last]
+    strangers = [n for n in V.TEST_NAMES if n not in last]
     if strangers:
         n = rng.choice(strangers)
         s = (0.0, 0.0, rng.choice((-1.0, 1.0)))
