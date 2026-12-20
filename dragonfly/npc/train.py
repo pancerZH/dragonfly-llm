@@ -111,6 +111,7 @@ def main():
     ap.add_argument("--quiet_dw_cost", type=float, default=0.3)
     ap.add_argument("--value_dropout", type=float, default=0.0, help="dropout on the sentence state before v_proj (training only)")
     ap.add_argument("--lm_kl", type=float, default=0.0, help="weight of the language-preservation KL")
+    ap.add_argument("--lm_kl_delay", type=int, default=0, help="step the KL starts ramping in (over write_cost_ramp)")
     ap.add_argument("--lm_kl_ref", default="plain", choices=("plain", "memory"),
                     help="KL against the plain LM, or against the NPC with the same memory at s0 (drives only)")
     ap.add_argument("--min_cast", type=int, default=2, help="village: fewest villagers in a life")
@@ -160,9 +161,10 @@ def main():
     log, t0 = [], time.time()
     for it in range(args.steps):
         opt.zero_grad(set_to_none=True)
+        w_kl = metabolic_write_weight(it, args.lm_kl, args.lm_kl_delay, args.write_cost_ramp) if args.lm_kl_delay else args.lm_kl
         for _ in range(args.accum):
             lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
-            out, _ = run_lives(agent, enc, lives, grad=True, kl=args.lm_kl > 0, kl_ref=args.lm_kl_ref)
+            out, _ = run_lives(agent, enc, lives, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
             ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
             acc = {}
             for logits, b, gsum, dW, kl in out:
@@ -181,7 +183,7 @@ def main():
             ce = ce_sum / max(1, n_lab)
             w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
             w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + args.lm_kl * klv
+            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv
             (loss / args.accum).backward()
         torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
         opt.step(); sched.step()
