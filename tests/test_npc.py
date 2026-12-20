@@ -81,3 +81,19 @@ def test_read_keep_scales_the_memory_read_per_token():
         none = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W, write=False, read_keep=torch.zeros(3, 6))[0]
         empty = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"), write=False)[0]
     assert torch.equal(full, ones) and torch.equal(none, empty)
+
+
+def test_crowd_probes_ask_for_the_latest_type_seen():
+    import random
+
+    from dragonfly.npc import crowd, village
+
+    streams, probes = crowd.make_crowd(random.Random(0), 3, 120, 8, 40, 0.2, 0.2, 0.5, 4)
+    assert {p.t for p in probes} == {40, 80, 120} and any(p.changed for p in probes)
+    for p in probes:
+        seen = [s for s in streams[p.agent][:p.t] if s.kind == "event" and s.name == p.step.name]
+        if p.group == "known":
+            assert p.step.label == village.KINDS.index(seen[-1].tag) and p.age == p.t - max(
+                t for t, s in enumerate(streams[p.agent][:p.t]) if s is seen[-1])
+        else:
+            assert not seen and p.step.label == (1 if p.step.state[2] > 0 else 0)
