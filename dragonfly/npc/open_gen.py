@@ -12,6 +12,8 @@ about one of the two people, or about a stranger, while calm, afraid or hungry. 
     npc   the W_fast memory of that life and the drives; nothing in context
     base  the plain LM: no memory (what the prompt alone gives)
     icl   the plain LM with the life as text before the prompt (the base's own reading of the facts)
+    summary  the plain LM with what the NPC knows and feels said in plain words before the prompt
+             (village.summary_text): the ceiling a summary-reading teacher sets for distillation
 
 A judge (another base model, few-shot, checked on hand-written lines first) labels each prompt +
 continuation friendly / neutral / suspicious / afraid. Expected: kind -> friendly, cheat -> suspicious,
@@ -47,6 +49,7 @@ PROMPTS = {
 STATES = {"calm": (0.0, 0.0, 0.0), "afraid": (0.0, 0.0, 1.0), "hungry": (1.0, 0.0, 0.0)}
 TARGETS = (*V.KINDS, "stranger")
 LABELS = ("friendly", "neutral", "suspicious", "afraid")
+METHODS = ("npc", "base", "icl", "summary")
 EXPECT = {"kind": {"friendly"}, "cheat": {"suspicious"}, "violent": {"afraid"}}
 
 JUDGE_SHOTS = [
@@ -95,12 +98,13 @@ def make_items(rng, n_per):
                     kb = rng.choice([k for k in V.KINDS if k != ka])
                     evs = [(a, ka), (b, kb)]
                     rng.shuffle(evs)
-                    life = []
+                    life, people = [], sorted(evs, key=lambda e: e[0] == a)  # the asked-about person last
                     for n, k in evs:
                         life += [V.ev(rng, SP, n, k).text, V.distract(rng, SP).text]
                     who = c if target == "stranger" else a
                     items.append({"prompt": prompt, "state": state, "target": target, "other": None if target == "stranger" else kb,
-                                  "name": who, "life": life, "text": PROMPTS[prompt].format(n=who)})
+                                  "name": who, "life": life,
+                                  "summary": V.summary_text(people, STATES[state]), "text": PROMPTS[prompt].format(n=who)})
     return items
 
 
@@ -247,13 +251,14 @@ def main():
         zW, zs = torch.zeros_like(W), torch.zeros_like(state)
         runs = {"npc": ([it["text"] for it in chunk], W, state),
                 "base": ([it["text"] for it in chunk], zW, zs),
-                "icl": (["".join(it["life"]) + it["text"] for it in chunk], zW, zs)}
+                "icl": (["".join(it["life"]) + it["text"] for it in chunk], zW, zs),
+                "summary": ([it["summary"] + it["text"] for it in chunk], zW, zs)}
         for key, (texts, w, s) in runs.items():
             new = generate(agent, tok, texts, w, s, args.max_new, gen, args.temp)
             for it, n in zip(chunk, new):
                 it[key] = {"text": cut(tok.decode(n, skip_special_tokens=True), it["prompt"])}
         print(f"generated {i + len(chunk)}/{len(items)}", flush=True)
-    for key in ("npc", "base", "icl"):
+    for key in METHODS:
         conts = [(" " + it[key]["text"] if it["prompt"] == "act" and it[key]["text"] else it[key]["text"]) for it in items]
         nll = plain_nll(agent, tok, [it["text"] for it in items], conts)
         for it, v in zip(items, nll):
@@ -264,13 +269,13 @@ def main():
     check = judge([t for t, _ in JUDGE_CHECK])
     judge_acc = sum(p == l for p, (_, l) in zip(check, JUDGE_CHECK)) / len(JUDGE_CHECK)
     print(f"judge on hand-written lines: {judge_acc:.3f}", [(l, p) for p, (_, l) in zip(check, JUDGE_CHECK) if p != l])
-    for key in ("npc", "base", "icl"):
+    for key in METHODS:
         labels = judge([(it["text"] + (" " if it["prompt"] == "act" else "") + it[key]["text"]
                          + ("" if it["prompt"] == "act" else '"')).strip() for it in items])
         for it, lab in zip(items, labels):
             it[key]["label"] = lab
     res = {"ckpt": args.ckpt, "args": vars(args), "judge_check": round(judge_acc, 3),
-           "methods": {k: summarize(items, k) for k in ("npc", "base", "icl")}, "items": items}
+           "methods": {k: summarize(items, k) for k in METHODS}, "items": items}
     for k, v in res["methods"].items():
         print(k, {kk: vv for kk, vv in v.items() if kk not in ("labels",)})
     if args.out:

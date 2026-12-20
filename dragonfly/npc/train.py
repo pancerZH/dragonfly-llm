@@ -14,6 +14,7 @@ import torch.nn.functional as F
 
 from dragonfly.core import metabolic_write_weight
 from dragonfly.npc import village as world
+from dragonfly.npc.distill import distill_loss
 from dragonfly.npc.model import NPCAgent, NPCConfig
 
 QUIET = ("neutral", "distract")
@@ -121,6 +122,10 @@ def main():
     ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster on Qwen3; on Qwen3.5 it mainly saves memory for bigger batches)")
     ap.add_argument("--gate_lr_mult", type=float, default=1.0,
                     help="lr multiplier for the write gate: at full lr Adam can drive it shut in ~50 steps, for good")
+    ap.add_argument("--distill", type=float, default=0.0,
+                    help="weight of open-text distillation from a summary-reading teacher (distill.py)")
+    ap.add_argument("--distill_len", type=int, default=24, help="teacher continuation tokens per probe")
+    ap.add_argument("--init", help="start from these trained heads (fine-tuning)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -134,6 +139,8 @@ def main():
                     state_dim=world.STATE_DIM, state_channels=args.state_channels)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
+    if args.init:
+        agent.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=False)["heads"], strict=False)
     if not args.no_compile:
         import torch._inductor.config as inductor_config
 
@@ -157,7 +164,8 @@ def main():
         w_kl = metabolic_write_weight(it, args.lm_kl, args.lm_kl_delay, args.write_cost_ramp) if args.lm_kl_delay else args.lm_kl
         for _ in range(args.accum):
             lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
-            out, _ = run_lives(agent, enc, lives, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
+            out, W_end = run_lives(agent, enc, lives, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
+            dist = distill_loss(agent, enc.tok, rng, lives, W_end, args.distill_len) if args.distill else torch.zeros(())
             ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
             acc = {}
             for logits, b, gsum, dW, kl in out:
@@ -176,14 +184,14 @@ def main():
             ce = ce_sum / max(1, n_lab)
             w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
             w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv
+            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + args.distill * dist
             (loss / args.accum).backward()
         torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
         opt.step(); sched.step()
         if it % args.log_every == 0 or it == args.steps - 1:
             row = {"it": it, "ce": round(float(ce.detach()), 4),
                    "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
-                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4),
+                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4), "distill": round(float(dist), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
             log.append(row)
             print(json.dumps(row), flush=True)

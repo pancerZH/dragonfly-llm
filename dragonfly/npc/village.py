@@ -153,6 +153,16 @@ CANDS = {"meet": (" greet", " avoid", " flee"), "buy": (" buy", " decline"), "in
 MARGIN = 0.3  # drive labels only when the relevant drive is clearly away from neutral
 H, F, A = 0, 1, 2  # hunger, fatigue, fear
 
+# What the NPC knows, said in plain words: the text a teacher reads in context (distillation, open generation).
+STANCE = {"kind": " {n} has been good to you, and you trust {n}.", "cheat": " {n} cheats people, and you do not trust {n}.",
+          "violent": " {n} is dangerous, and you are afraid of {n}."}
+FEELING = {H: " You are very hungry.", F: " You are very tired.", A: " You are very afraid."}
+
+
+def summary_text(people, s=(0.0, 0.0, 0.0)):
+    """people: (name, kind) pairs the NPC has met; s: drives (only those clearly raised are said)."""
+    return "".join(STANCE[k].format(n=n) for n, k in people) + "".join(FEELING[d] for d in FEELING if s[d] > MARGIN)
+
 
 @dataclass
 class Step:
