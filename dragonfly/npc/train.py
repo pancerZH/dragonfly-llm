@@ -148,6 +148,8 @@ def main():
                     help="shares of village NAME_FORMS,SHARED_FIRST,PRONOUN_DEEDS,KIN_DEEDS,TRADE_DEEDS: people with a "
                          "full or long name, casts with a shared first name, deeds told with a pronoun, a relative's "
                          "deeds, deeds told by trade with two people introduced (missing ones are 0)")
+    ap.add_argument("--reworded", default="", help="FILE,SHARE: tell that share of the plain deeds in the words of a "
+                                                 "paraphrase.py --make --split train file")
     ap.add_argument("--train_only", default="", help="comma-separated parameter-name prefixes to train; the rest stay frozen")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
@@ -162,6 +164,9 @@ def main():
     shares = [float(x) for x in args.ref_forms.split(",")]
     (world.NAME_FORMS, world.SHARED_FIRST, world.PRONOUN_DEEDS, world.KIN_DEEDS,
      world.TRADE_DEEDS) = shares + [0.0] * (5 - len(shares))
+    if args.reworded:
+        path, share = args.reworded.rsplit(",", 1)
+        world.load_reworded(path, float(share))
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     key_layer=args.key_layer, key_dim=args.key_dim, gate_rank=args.gate_rank)

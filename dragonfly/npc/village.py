@@ -14,7 +14,9 @@ Every list has a train split and a held-out test split.
 
 from __future__ import annotations
 
+import json
 import random
+import re
 from dataclasses import dataclass, field
 
 NAMES = (
@@ -272,6 +274,20 @@ def make_cast(rng, names, m):
     return cast
 
 
+# Plainly told deeds in other writers' words (paraphrase.py --make --split train): {kind: ["... {n} ..."]}, used for
+# this share of them. Off by default.
+REWORDED: dict[str, list[str]] = {}
+REWORDED_SHARE = 0.0
+
+
+def load_reworded(path, share):
+    global REWORDED_SHARE
+    REWORDED.clear()
+    for it in json.load(open(path)):
+        REWORDED.setdefault(it["kind"], []).append(re.sub(rf"\b{it['name']}\b", "{n}", it["para"]))
+    REWORDED_SHARE = share
+
+
 def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
     """n's deed told by n's trade, after a sentence that gives n's and other's trades in either order."""
     (jn, jo), pair = rng.sample(JOBS[split], 2), [n, other]
@@ -296,6 +312,8 @@ def deed(rng, split, n, kind, acts, s, cast=()):
         return Step(text, "event", s, name=n, tag=kind)
     if r < KIN_DEEDS + PRONOUN_DEEDS + TRADE_DEEDS and len(cast) > 1:
         return by_trade(rng, split, n, rng.choice([o for o in cast if o != n]), kind, s)
+    if REWORDED_SHARE > 0 and rng.random() < REWORDED_SHARE:
+        return Step(rng.choice(REWORDED[kind]).replace("{n}", n), "event", s, name=n, tag=kind)
     return ev(rng, split, n, kind, s)
 
 

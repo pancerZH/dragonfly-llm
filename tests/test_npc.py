@@ -280,3 +280,19 @@ def test_only_the_pointer_gate_lets_the_end_of_a_sentence_choose_between_two_tok
         agent.write_head.point_k.weight.normal_(std=0.5)
         c, d = shares(agent)
     assert not torch.allclose(c, d, atol=1e-2)
+
+
+def test_reworded_deeds_take_the_new_name(monkeypatch, tmp_path):
+    import json
+    import random
+
+    from dragonfly.npc import village as V
+
+    f = tmp_path / "r.json"
+    f.write_text(json.dumps([{"name": "Tom", "kind": k, "text": "", "para": f" Tom's {k} deed, by Tom {{sic}}."} for k in V.KINDS]))
+    monkeypatch.setattr(V, "REWORDED", {})
+    monkeypatch.setattr(V, "REWORDED_SHARE", 0.0)
+    V.load_reworded(f, 1.0)
+    acts = {}
+    st = V.deed(random.Random(0), "train", "Ann Hill", "cheat", acts, (0.0, 0.0, 0.0))
+    assert st.text == " Ann Hill's cheat deed, by Ann Hill {sic}." and acts == {"Ann Hill": ["cheat"]}
