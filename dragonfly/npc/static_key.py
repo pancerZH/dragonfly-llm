@@ -70,6 +70,13 @@ def pronoun_then_other(r):
     return life(r, [(a, ka), (b, kb)], ["pronoun", "plain"], 0)
 
 
+def by_trade(r, ask):  # two people introduced by trade, the deed told by trade: meet the doer, or the other one
+    n, o = r.sample(V.TEST_NAMES, 2)
+    k = r.choice(V.KINDS)
+    who, kind, s = (n, k, rs(r)) if ask == "doer" else (o, None, (r.uniform(-1, 1), r.uniform(-1, 1), -1.0))
+    return [V.by_trade(r, SP, n, o, k), V.distract(r, SP), V.meet(r, SP, who, kind, s)]
+
+
 TESTS = {
     "control 1 name": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["plain"], 0),
     "control 3 names": lambda r: life(r, list(zip(r.sample(V.TEST_NAMES, 3), kinds(r, 3))), ["plain"] * 3, 0),
@@ -79,6 +86,8 @@ TESTS = {
     "full name 1 person": lambda r: life(r, [(f"{r.choice(V.TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
     "pronoun 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
     "pronoun, then another": pronoun_then_other,
+    "by trade, meet the doer": lambda r: by_trade(r, "doer"),
+    "by trade, meet the other": lambda r: by_trade(r, "other"),  # a stranger, calm: greet
     "trait statement 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["trait"], 0),
     "trait statement 3 people": lambda r: life(r, list(zip(r.sample(V.TEST_NAMES, 3), kinds(r, 3))), ["trait"] * 3, 0),
 }

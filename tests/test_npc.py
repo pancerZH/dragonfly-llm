@@ -257,3 +257,18 @@ def test_contextual_correction_starts_as_the_static_key_and_then_changes_write_a
         base, _, _ = static.step(ids, mask, last, cand, s, W0, write=False)
     assert not torch.allclose(W2, W) and not torch.allclose(lg2, lg.detach())
     assert torch.equal(empty, base)  # an empty memory still leaves the LM alone
+
+
+def test_a_deed_told_by_trade_is_recorded_for_the_doer_only(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    monkeypatch.setattr(V, "TRADE_DEEDS", 1.0)
+    acts, rng = {}, random.Random(0)
+    for _ in range(20):
+        st = V.deed(rng, "train", "Sam", "violent", acts, (0.0, 0.0, 0.0), ["Sam", "Leo"])
+        intro, act = st.text.split(". Today the ")
+        assert f"Sam is the {act.split()[0]}" in intro and "Leo is the" in intro and "Sam" not in act
+    assert acts == {"Sam": ["violent"] * 20}
+    assert V.deed(rng, "train", "Sam", "kind", acts, (0.0, 0.0, 0.0), ["Sam"]).name == "Sam"  # alone: told plainly

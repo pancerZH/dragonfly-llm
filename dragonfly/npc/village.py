@@ -238,8 +238,12 @@ def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
 
 # Other ways to name a person or tell a deed (static_key.py holds the held-out ones), as shares, all off by default:
 # people with a full or a long (multi-token) name, casts where two share a first name, deeds told with a pronoun
-# ("n came by. Then she ..."), and deeds done by n's relative (n gets nothing).
-NAME_FORMS = SHARED_FIRST = PRONOUN_DEEDS = KIN_DEEDS = 0.0
+# ("n came by. Then she ..."), deeds done by n's relative (n gets nothing), and deeds told by trade with two people
+# introduced ("n is the baker and o is the smith. The baker ...": o gets nothing). In the last one no name token can
+# know who acted (a causal LM sees the deed later), so a static key has to file it under both or neither.
+NAME_FORMS = SHARED_FIRST = PRONOUN_DEEDS = KIN_DEEDS = TRADE_DEEDS = 0.0
+JOBS = {"train": ["baker", "miller", "weaver", "hunter", "tailor", "farmer", "mason", "butcher"],
+        "test": ["blacksmith", "fisherman", "potter", "carpenter", "shepherd", "brewer"]}
 SURNAMES = ["Carter", "Wood", "Stone", "Hill", "Ward", "Young", "Price", "Hunt", "Fletcher", "Thatcher", "Clark",
             "Wright", "Taylor", "Harper", "Mercer", "Webb"]
 LONG_NAMES = ["Aldric", "Belisande", "Corvina", "Desmond", "Eulalia", "Fenwickshire", "Galadric", "Hildegard", "Isadora",
@@ -268,9 +272,21 @@ def make_cast(rng, names, m):
     return cast
 
 
-def deed(rng, split, n, kind, acts, s):
-    """An event: n's deed (recorded in acts), told plainly, with a pronoun, or done by n's relative (not recorded)."""
-    r = rng.random() if PRONOUN_DEEDS + KIN_DEEDS > 0 else 1.0  # no draw when off: older runs' lives stay the same
+def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
+    """n's deed told by n's trade, after a sentence that gives n's and other's trades in either order."""
+    (jn, jo), pair = rng.sample(JOBS[split], 2), [n, other]
+    rng.shuffle(pair)
+    job = {n: jn, other: jo}
+    text = (f" {pair[0]} is the {job[pair[0]]} and {pair[1]} is the {job[pair[1]]}."
+            f" Today the {jn} {rng.choice(ACTIONS[kind][split])}.")
+    return Step(text, "event", s, name=n, tag=kind)
+
+
+def deed(rng, split, n, kind, acts, s, cast=()):
+    """An event: n's deed (recorded in acts), told plainly, with a pronoun or by trade, or done by n's relative
+    (not recorded)."""
+    # no draw when off: older runs' lives stay the same
+    r = rng.random() if PRONOUN_DEEDS + KIN_DEEDS + TRADE_DEEDS > 0 else 1.0
     if r < KIN_DEEDS:
         text = f" {n}'s {rng.choice(KIN)} {rng.choice(ACTIONS[kind][split])}."
         return Step(text, "event", s, tag=kind)
@@ -278,6 +294,8 @@ def deed(rng, split, n, kind, acts, s):
     if r < KIN_DEEDS + PRONOUN_DEEDS:
         text = f" {n} came by {rng.choice(PLACES)}. Then {rng.choice(['he', 'she'])} {rng.choice(ACTIONS[kind][split])}."
         return Step(text, "event", s, name=n, tag=kind)
+    if r < KIN_DEEDS + PRONOUN_DEEDS + TRADE_DEEDS and len(cast) > 1:
+        return by_trade(rng, split, n, rng.choice([o for o in cast if o != n]), kind, s)
     return ev(rng, split, n, kind, s)
 
 
@@ -374,7 +392,7 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
     r = rng.random()
     if not life.steps and life.opens_with_event or r < 0.28:
         n = rng.choice(cast)
-        return deed(rng, split, n, act_kind(n), acts, s)
+        return deed(rng, split, n, act_kind(n), acts, s, cast)
     if r < 0.36:
         return neutral(rng, split, rng.choice(cast), s)
     if r < 0.46:
