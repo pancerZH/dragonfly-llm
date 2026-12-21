@@ -1,0 +1,143 @@
+"""Game-facing runtime: many NPCs sharing one frozen base. An NPC is only its memory W (d x k floats, 64 KB
+on the 1.7B base) and its drives; the base and the trained heads are shared, so adding an NPC costs no weights.
+
+    pool = NPCPool.load("ckpt/npc-....pt")
+    pool.add("mira")
+    pool.observe({"mira": " Sam stole your purse at the market."})   # one event each, any number of NPCs
+    pool.set_drives("mira", hunger=0.8)
+    pool.choose({"mira": (" Sam walks up to you. You", [" greet", " avoid", " flee"])})
+    pool.say("mira", ' Sam walks up to you. You say: "')
+    pool.save("village-state.pt")                                      # memories and drives, not the model
+
+Options are single tokens of the base's vocabulary (with their leading space); `option_ok` checks one.
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+
+from dragonfly.npc.model import NPCAgent
+
+DRIVES = ("hunger", "fatigue", "fear")  # village.H, F, A; each in [-1, 1], 0 = at rest
+
+
+class NPCPool:
+    def __init__(self, agent: NPCAgent, tok):
+        self.agent, self.tok = agent, tok
+        self.dev = agent.v_concept.device
+        self.W: dict = {}
+        self.drives: dict = {}
+
+    @classmethod
+    def load(cls, ckpt, device="cuda"):
+        from dragonfly.npc.train import make_tokenizer
+
+        agent, _ = NPCAgent.load(ckpt, device)
+        return cls(agent, make_tokenizer(agent.cfg.model_name))
+
+    # -- the cast ------------------------------------------------------------------------------------------
+    def add(self, npc):
+        self.W[npc] = self.agent.init_W(1, self.dev)[0]
+        self.drives[npc] = torch.zeros(self.agent.cfg.state_dim, device=self.dev)
+
+    def remove(self, npc):
+        del self.W[npc], self.drives[npc]
+
+    def set_drives(self, npc, **levels):
+        names = DRIVES[: self.agent.cfg.state_dim]
+        for k, v in levels.items():
+            if k not in names:
+                raise ValueError(f"unknown drive {k!r}; this model has {names}")
+            self.drives[npc][names.index(k)] = float(v)
+
+    def save(self, path):
+        torch.save({"W": {k: v.cpu() for k, v in self.W.items()},
+                    "drives": {k: v.cpu() for k, v in self.drives.items()}}, path)
+
+    def restore(self, path):
+        blob = torch.load(path, map_location=self.dev)
+        self.W, self.drives = blob["W"], blob["drives"]
+
+    # -- life ----------------------------------------------------------------------------------------------
+    def _encode(self, npcs, texts):
+        rows = [self.tok(t)["input_ids"] for t in texts]
+        L = max(map(len, rows))
+        ids = torch.tensor([r + [self.tok.pad_token_id] * (L - len(r)) for r in rows], device=self.dev)
+        mask = torch.tensor([[1] * len(r) + [0] * (L - len(r)) for r in rows], device=self.dev)
+        W = torch.stack([self.W[n] for n in npcs])
+        state = torch.stack([self.drives[n] for n in npcs])
+        return ids, mask, mask.sum(1) - 1, W, state
+
+    @torch.no_grad()
+    def observe(self, events: dict):
+        """Each NPC lives through one sentence: {npc: text}. Its memory is written; nothing is returned."""
+        npcs = list(events)
+        ids, mask, last, W, state = self._encode(npcs, [events[n] for n in npcs])
+        _, W, _ = self.agent.step(ids, mask, last, ids[:, :1], state, W, write=True)
+        for n, w in zip(npcs, W):
+            self.W[n] = w
+
+    def option_ok(self, option):
+        return len(self.tok(option, add_special_tokens=False)["input_ids"]) == 1
+
+    @torch.no_grad()
+    def choose(self, queries: dict):
+        """{npc: (situation, options)} -> {npc: {option: probability}}, from memory and drives; nothing is written."""
+        npcs = list(queries)
+        cand = []
+        for n in npcs:
+            ids = [self.tok(o, add_special_tokens=False)["input_ids"] for o in queries[n][1]]
+            if any(len(i) != 1 for i in ids):
+                raise ValueError(f"options must be single tokens: {queries[n][1]}")
+            cand.append([i[0] for i in ids])
+        k = max(map(len, cand))
+        cand_ids = torch.tensor([c + c[:1] * (k - len(c)) for c in cand], device=self.dev)
+        valid = torch.tensor([[i < len(c) for i in range(k)] for c in cand], device=self.dev)
+        ids, mask, last, W, state = self._encode(npcs, [queries[n][0] for n in npcs])
+        logits, _, _ = self.agent.step(ids, mask, last, cand_ids, state, W, write=False)
+        p = logits.float().masked_fill(~valid, float("-inf")).softmax(-1).tolist()
+        return {n: dict(zip(queries[n][1], p[j])) for j, n in enumerate(npcs)}
+
+    @torch.no_grad()
+    def generate_ids(self, npc, ids, max_new=40, temp=0.8, stop=None, gen=None):
+        """Continue token ids `ids` as this NPC (memory read, drives on; KV cache). temp 0 = greedy.
+        `stop(new_ids) -> bool` ends early."""
+        a = self.agent
+        W, state = self.W[npc][None], self.drives[npc][None]
+        x_ids, past, new = torch.tensor([ids], device=self.dev), None, []
+        for _ in range(max_new):
+            x0, extra = a.embed(x_ids)
+            uW = torch.bmm(F.normalize(x0.float(), dim=-1, eps=1e-6), W)
+            x = x0 + (uW @ a.v_concept * a.read_scale).to(x0.dtype)
+            a._ctx = {"write": False, "state": state, "uW": uW}
+            try:
+                out = a.body(inputs_embeds=x, cache=past, use_cache=True, **extra)
+            finally:
+                a._ctx = None
+            past = out.cache
+            logits = a.lm.lm_head(out.last_hidden_state[:, -1]).float()
+            nxt = (logits.argmax(-1) if temp <= 0 else
+                   torch.multinomial(F.softmax(logits / temp, -1), 1, generator=gen)[:, 0])
+            new.append(int(nxt))
+            if stop is not None and stop(new):
+                break
+            x_ids = nxt[:, None]
+        return new
+
+    def say(self, npc, prompt, max_new=40, temp=0.8):
+        """The NPC's own words after `prompt`. A prompt ending in an open quote is speech, cut at the closing
+        quote; otherwise the first sentence."""
+        speech = prompt.rstrip().endswith('"')
+
+        def done(new):
+            t = self.tok.decode(new)
+            return '"' in t if speech else any(c in t for c in ".!?\n")
+
+        text = self.tok.decode(self.generate_ids(npc, self.tok(prompt)["input_ids"], max_new, temp, done))
+        if speech:
+            return text.split('"')[0].strip()
+        for i, ch in enumerate(text):
+            if ch in ".!?\n":
+                return text[: i + 1].strip()
+        return text.strip()

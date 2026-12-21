@@ -166,3 +166,54 @@ def test_long_life_carries_its_people_across_windows():
         s.kind == "event" for w in windows for s in w.steps)
     meets = [s for w in windows for s in w.steps if s.kind == "meet" and s.name in life.acts]
     assert meets  # decisions about people it has seen act, labelled from their whole record
+
+
+class CharTok:
+    """Stand-in tokenizer for the tiny test model: one id per character, id 0 = padding."""
+    pad_token_id = 0
+
+    def __call__(self, text, add_special_tokens=True):
+        return {"input_ids": [1 + ord(c) % 60 for c in text]}
+
+    def decode(self, ids):
+        return "".join(chr(i) for i in ids)
+
+
+def tiny_pool():
+    from dragonfly.npc.runtime import NPCPool
+
+    agent = tiny_agent()
+    agent.cfg.style_layer = 1
+    agent.v_style = torch.nn.Parameter(torch.randn(4, 32) * 0.5)
+    agent.body.layers[1].register_forward_hook(agent._style_hook)
+    with torch.no_grad():
+        agent.v_concept.mul_(20)
+    return NPCPool(agent.eval(), CharTok())
+
+
+def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step():
+    pool = tiny_pool()
+    for n in ("a", "b"):
+        pool.add(n)
+    pool.set_drives("b", hunger=0.7, fear=-0.3)
+    pool.observe({"a": "Sam hit you.", "b": "Lo gave you bread at the gate."})  # different lengths: padding
+    solo = tiny_pool()
+    solo.add("b")
+    solo.set_drives("b", hunger=0.7, fear=-0.3)
+    solo.observe({"b": "Lo gave you bread at the gate."})
+    assert torch.allclose(pool.W["b"], solo.W["b"], atol=1e-5) and pool.W["a"].abs().sum() > 0
+    p = pool.choose({"a": ("Sam?", ["x", "y", "z"]), "b": ("Lo is here now", ["x", "y"])})
+    assert set(p["b"]) == {"x", "y"} and abs(sum(p["a"].values()) - 1) < 1e-5
+    assert p["b"] == pytest.approx(solo.choose({"b": ("Lo is here now", ["x", "y"])})["b"], abs=1e-5)
+    # cached greedy generation = token-by-token uncached steps (memory read, style read and drives on)
+    ids = pool.tok("Lo says")["input_ids"]
+    got = pool.generate_ids("b", ids, max_new=5, temp=0)
+    seq = list(ids)
+    with torch.no_grad():
+        for _ in range(5):
+            t = torch.tensor([seq])
+            m = torch.ones_like(t)
+            _, _, _, h = pool.agent.step(t, m, m.sum(1) - 1, t[:, :1], pool.drives["b"][None], pool.W["b"][None],
+                                         write=False, return_hidden=True)
+            seq.append(int(pool.agent.lm.lm_head(h[:, -1]).argmax(-1)))
+    assert got == seq[len(ids):]
