@@ -236,6 +236,51 @@ def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
     return Step(text, "event", s, name=n, tag=kind)
 
 
+# Other ways to name a person or tell a deed (static_key.py holds the held-out ones). Off unless REF_FORMS > 0:
+# then that share of a cast is named by a full name, a long (multi-token) name, or two share a first name, and
+# that share of deeds is told with a pronoun ("n came by. Then she ...") or is done by n's relative (n gets nothing).
+REF_FORMS = 0.0
+SURNAMES = ["Carter", "Wood", "Stone", "Hill", "Ward", "Young", "Price", "Hunt", "Fletcher", "Thatcher", "Clark",
+            "Wright", "Taylor", "Harper", "Mercer", "Webb"]
+LONG_NAMES = ["Aldric", "Belisande", "Corvina", "Desmond", "Eulalia", "Fenwickshire", "Galadric", "Hildegard", "Isadora",
+              "Jessamy", "Kasimir", "Lysander", "Marguerite", "Nathaniel", "Octavian", "Peregrine", "Rowena",
+              "Seraphina", "Tobias", "Ulricka", "Valentina", "Wilhelmina", "Yevgeny", "Zebulon", "Annabel", "Benedikt",
+              "Clementine", "Dorothea", "Esmeralda", "Florian", "Gregorius", "Horatio"]
+PLACES = ["this morning", "to the well", "at noon", "to the mill", "late in the evening", "to your door"]
+KIN = ["son", "daughter", "uncle", "aunt", "wife", "husband", "friend", "nephew"]
+
+
+def make_cast(rng, names, m):
+    cast = rng.sample(names, m)
+    if REF_FORMS <= 0:
+        return cast
+    longs = rng.sample(LONG_NAMES, m)
+    for i, n in enumerate(cast):
+        r = rng.random()
+        if r < REF_FORMS / 2:
+            cast[i] = f"{n} {rng.choice(SURNAMES)}"
+        elif r < REF_FORMS:
+            cast[i] = longs[i]
+    if m >= 2 and rng.random() < REF_FORMS:  # two people share a first name; the surname tells them apart
+        a, b = rng.sample(SURNAMES, 2)
+        first = cast[0].split()[0]
+        cast[0], cast[1] = f"{first} {a}", f"{first} {b}"
+    return cast
+
+
+def deed(rng, split, n, kind, acts, s):
+    """An event: n's deed (recorded in acts), told plainly, with a pronoun, or done by n's relative (not recorded)."""
+    form = rng.choice(("pronoun", "kin")) if REF_FORMS > 0 and rng.random() < REF_FORMS else "plain"
+    if form == "kin":
+        text = f" {n}'s {rng.choice(KIN)} {rng.choice(ACTIONS[kind][split])}."
+        return Step(text, "event", s, tag=kind)
+    acts.setdefault(n, []).append(kind)
+    if form == "pronoun":
+        text = f" {n} came by {rng.choice(PLACES)}. Then {rng.choice(['he', 'she'])} {rng.choice(ACTIONS[kind][split])}."
+        return Step(text, "event", s, name=n, tag=kind)
+    return ev(rng, split, n, kind, s)
+
+
 def neutral(rng, split, n, s=(0.0, 0.0, 0.0)):
     return Step(_t(rng, NEUTRAL, split).format(n=n), "neutral", s, name=n)
 
@@ -329,9 +374,7 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
     r = rng.random()
     if not life.steps and life.opens_with_event or r < 0.28:
         n = rng.choice(cast)
-        k = act_kind(n)
-        acts.setdefault(n, []).append(k)
-        return ev(rng, split, n, k, s)
+        return deed(rng, split, n, act_kind(n), acts, s)
     if r < 0.36:
         return neutral(rng, split, rng.choice(cast), s)
     if r < 0.46:
@@ -354,7 +397,7 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
 def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
     """A short life: a small cast whose every act is drawn anew."""
     names = TRAIN_NAMES if split == "train" else TEST_NAMES
-    cast = rng.sample(names, rng.randint(MIN_CAST, 6))
+    cast = make_cast(rng, names, rng.randint(MIN_CAST, 6))
     acts: dict[str, list[str]] = {}
     life = Life()
     life.opens_with_event = rng.random() < 0.75  # the rest start with an empty memory (strangers, W = 0)
@@ -371,8 +414,9 @@ class LongLife:
 
     def __init__(self, rng, length, split="train"):
         names = TRAIN_NAMES if split == "train" else TEST_NAMES
-        self.cast = rng.sample(names, rng.randint(6, 20))
-        self.outsiders = [n for n in names if n not in self.cast]
+        self.cast = make_cast(rng, names, rng.randint(6, 20))
+        first = {n.split()[0] for n in self.cast}
+        self.outsiders = [n for n in names if n not in first]
         self.type = {n: rng.choice(KINDS) for n in self.cast}
         self.acts: dict[str, list[str]] = {}
         self.split, self.left = split, length

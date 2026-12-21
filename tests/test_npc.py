@@ -6,13 +6,14 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent():
+def tiny_agent(key_layer=-1):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
     torch.manual_seed(0)
     lm = transformers.Qwen3ForCausalLM(cfg)
-    return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3), lm=lm, dtype=torch.float32)
+    return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16), lm=lm,
+                    dtype=torch.float32)
 
 
 def batch(B=3, T=6):
@@ -22,8 +23,9 @@ def batch(B=3, T=6):
     return ids, mask, mask.sum(1) - 1, torch.tensor([[1, 2, 3]] * B)
 
 
-def test_neutral_state_and_empty_memory_are_identity():
-    agent = tiny_agent()
+@pytest.mark.parametrize("key_layer", [-1, 1])
+def test_neutral_state_and_empty_memory_are_identity(key_layer):
+    agent = tiny_agent(key_layer)
     ids, mask, last, cand = batch()
     with torch.no_grad():
         lg, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
@@ -179,10 +181,10 @@ class CharTok:
         return "".join(chr(i) for i in ids)
 
 
-def tiny_pool():
+def tiny_pool(key_layer=-1):
     from dragonfly.npc.runtime import NPCPool
 
-    agent = tiny_agent()
+    agent = tiny_agent(key_layer)
     agent.cfg.style_layer = 1
     agent.v_style = torch.nn.Parameter(torch.randn(4, 32) * 0.5)
     agent.body.layers[1].register_forward_hook(agent._style_hook)
@@ -191,13 +193,14 @@ def tiny_pool():
     return NPCPool(agent.eval(), CharTok())
 
 
-def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step():
-    pool = tiny_pool()
+@pytest.mark.parametrize("key_layer", [-1, 1])
+def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key_layer):
+    pool = tiny_pool(key_layer)
     for n in ("a", "b"):
         pool.add(n)
     pool.set_drives("b", hunger=0.7, fear=-0.3)
     pool.observe({"a": "Sam hit you.", "b": "Lo gave you bread at the gate."})  # different lengths: padding
-    solo = tiny_pool()
+    solo = tiny_pool(key_layer)
     solo.add("b")
     solo.set_drives("b", hunger=0.7, fear=-0.3)
     solo.observe({"b": "Lo gave you bread at the gate."})
@@ -217,3 +220,17 @@ def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step
                                          write=False, return_hidden=True)
             seq.append(int(pool.agent.lm.lm_head(h[:, -1]).argmax(-1)))
     assert got == seq[len(ids):]
+
+
+def test_contextual_key_is_trained_and_its_memory_is_read():
+    agent = tiny_agent(key_layer=1)
+    ids, mask, last, cand = batch()
+    W = agent.init_W(3, "cpu")
+    assert W.shape == (3, 16, 4)
+    _, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W)
+    lg, _, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W)
+    lg.sum().backward()
+    assert agent.key_proj.weight.grad.abs().sum() > 0 and agent.v_concept.grad.abs().sum() > 0
+    with torch.no_grad():
+        lg0, _, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
+    assert not torch.allclose(lg.detach(), lg0)  # a written memory changes the decision

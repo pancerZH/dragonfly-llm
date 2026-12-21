@@ -36,6 +36,8 @@ class NPCConfig:
     state_rank: int = 8
     state_hidden: int = 16
     style_layer: int = -1
+    key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
+    key_dim: int = 512
 
 
 class CausalWriteHead(nn.Module):
@@ -51,10 +53,10 @@ class CausalWriteHead(nn.Module):
         nn.init.zeros_(self.v_proj.bias)
         nn.init.constant_(self.gate_tok.bias, -1.5)
 
-    def write(self, h, x0, mask, last_idx, W):
+    def write(self, h, u, mask, last_idx, W):
+        """u: the per-token keys (B, T, d_key), unit norm."""
         hf = F.rms_norm(h.float(), (self.d_model,))
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
-        u = F.normalize(x0.float(), dim=-1, eps=1e-6)
         v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
         v = (v_raw * torch.rsqrt(1.0 + (v_raw * v_raw).sum(-1, keepdim=True)))[:, None, :]
         g_raw = torch.sigmoid(self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]) * mask[..., None]
@@ -136,6 +138,10 @@ class NPCAgent(nn.Module):
         self.state_matrix = NormedStateMatrix(
             d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
         )
+        if cfg.key_layer >= 0:
+            assert cfg.key_layer == cfg.split_layer, "the contextual key is taken where the write happens"
+            self.key_proj = nn.Linear(d, cfg.key_dim, bias=False)
+            nn.init.normal_(self.key_proj.weight, std=d**-0.5)
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
         if cfg.style_layer >= 0:
@@ -170,22 +176,48 @@ class NPCAgent(nn.Module):
         self.lm.eval()
         return self
 
+    @property
+    def contextual(self) -> bool:
+        return self.cfg.key_layer >= 0
+
     def init_W(self, batch_size: int, device) -> torch.Tensor:
-        return torch.zeros(batch_size, self.d_model, self.cfg.concept_dim, device=device)
+        d_key = self.cfg.key_dim if self.contextual else self.d_model
+        return torch.zeros(batch_size, d_key, self.cfg.concept_dim, device=device)
+
+    def read_input(self, x0, W, read_keep=None):
+        """The static key's read at the input embedding: (x, u, uW). With a contextual key the input is left
+        alone (the read happens at the split layer) and u, uW are None."""
+        if self.contextual:
+            return x0, None, None
+        u = F.normalize(x0.float(), dim=-1, eps=1e-6)
+        uW = torch.bmm(u, W)
+        read = uW @ self.v_concept * self.read_scale
+        if read_keep is not None:
+            read = read * read_keep[..., None]
+        return x0 + read.to(x0.dtype), u, uW
 
     def _split_hook(self, module, args, output):
         ctx = self._ctx
         if ctx is None:
             return output
         h = output[0] if isinstance(output, tuple) else output
+        u = ctx.get("u")
+        if self.contextual:  # key, write and read here, from the hidden state in context
+            u = F.normalize(self.key_proj(F.rms_norm(h.float(), (self.d_model,))), dim=-1, eps=1e-6)
+            ctx["uW"] = torch.bmm(u, ctx["W"])
         if ctx["write"]:
-            ctx["W_next"], ctx["g_raw"] = self.write_head.write(h, ctx["x0"], ctx["mask"], ctx["last_idx"], ctx["W"])
+            ctx["W_next"], ctx["g_raw"] = self.write_head.write(h, u, ctx["mask"], ctx["last_idx"], ctx["W"])
+        if self.contextual:
+            read = ctx["uW"] @ self.v_concept
+            if ctx.get("read_keep") is not None:
+                read = read * ctx["read_keep"][..., None]
+            h = h + read.to(h.dtype)
         h = self.state_matrix(h, ctx["state"])
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
     def _style_hook(self, module, args, output):
         ctx = self._ctx
-        if ctx is None or "uW" not in ctx:
+        if ctx is None or ctx.get("uW") is None:
             return output
         h = output[0] if isinstance(output, tuple) else output
         h = h + (ctx["uW"] @ self.v_style * self.read_scale).to(h.dtype)
@@ -203,13 +235,8 @@ class NPCAgent(nn.Module):
             B, P = ids.size(0), prefix.size(0)
             x0 = torch.cat([prefix.to(x0.dtype).expand(B, -1, -1), x0], 1)
             mask, last_idx = torch.cat([mask.new_ones(B, P), mask], 1), last_idx + P
-        u = F.normalize(x0.float(), dim=-1, eps=1e-6)
-        uW = torch.bmm(u, W)
-        read = uW @ self.v_concept * self.read_scale
-        if read_keep is not None:
-            read = read * read_keep[..., None]
-        x = x0 + read.to(x0.dtype)
-        self._ctx = {"x0": x0, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state,
+        x, u, uW = self.read_input(x0, W, read_keep)
+        self._ctx = {"u": u, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state, "read_keep": read_keep,
                      "write": write, "W_next": W, "g_raw": None, "uW": uW}
         try:
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
