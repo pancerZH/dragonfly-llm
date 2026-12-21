@@ -13,6 +13,11 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
   - optionally (`style_layer >= 0`) a second read of the same `W` for the way the NPC talks, added after
     that layer (after the write and `M_phys` when it is the split layer):  `h <- h + (u @ W_t) @ V_style`.
     `V_style` starts at 0, so a checkpoint without it reads as before.
+  - optionally (`ctx_rank > 0`) a contextual correction of the static key, from the split layer's hidden state:
+        `u' = normalize(u + (rms(h) @ A) @ B)`,  `B = 0` at the start.
+    The write uses `u'`; what `u'` finds beyond `u` is read right there, in units of the hidden state's rms:
+        `h <- h + rms_of(h) * ((u' - u) @ W_t) @ V_ctx`
+    so "he" or a full name can reach the person's key, and a static-key checkpoint starts out unchanged.
 With `W = 0` and `s = s_0` the output is bit-identical to the plain LM.
 """
 
@@ -38,6 +43,7 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    ctx_rank: int = 0  # > 0: static key plus a contextual correction of this rank (not with key_layer)
 
 
 class CausalWriteHead(nn.Module):
@@ -142,6 +148,11 @@ class NPCAgent(nn.Module):
             assert cfg.key_layer == cfg.split_layer, "the contextual key is taken where the write happens"
             self.key_proj = nn.Linear(d, cfg.key_dim, bias=False)
             nn.init.normal_(self.key_proj.weight, std=d**-0.5)
+        if cfg.ctx_rank > 0:
+            assert not self.contextual, "ctx_rank corrects the static key"
+            self.ctx_a = nn.Parameter(torch.randn(d, cfg.ctx_rank) * d**-0.5)
+            self.ctx_b = nn.Parameter(torch.zeros(cfg.ctx_rank, d))
+            self.v_ctx = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.1)
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
         if cfg.style_layer >= 0:
@@ -205,10 +216,19 @@ class NPCAgent(nn.Module):
         if self.contextual:  # key, write and read here, from the hidden state in context
             u = F.normalize(self.key_proj(F.rms_norm(h.float(), (self.d_model,))), dim=-1, eps=1e-6)
             ctx["uW"] = torch.bmm(u, ctx["W"])
+        elif self.cfg.ctx_rank > 0:
+            u = F.normalize(u + F.rms_norm(h.float(), (self.d_model,)) @ self.ctx_a @ self.ctx_b, dim=-1, eps=1e-6)
+            found = torch.bmm(u, ctx["W"]) - ctx["uW"]
+            ctx["uW"] = ctx["uW"] + found
         if ctx["write"]:
             ctx["W_next"], ctx["g_raw"] = self.write_head.write(h, u, ctx["mask"], ctx["last_idx"], ctx["W"])
         if self.contextual:
             read = ctx["uW"] @ self.v_concept
+            if ctx.get("read_keep") is not None:
+                read = read * ctx["read_keep"][..., None]
+            h = h + read.to(h.dtype)
+        elif self.cfg.ctx_rank > 0:
+            read = found @ self.v_ctx * h.detach().float().square().mean(-1, keepdim=True).sqrt()
             if ctx.get("read_keep") is not None:
                 read = read * ctx["read_keep"][..., None]
             h = h + read.to(h.dtype)

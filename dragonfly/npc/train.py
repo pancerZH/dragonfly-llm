@@ -142,6 +142,8 @@ def main():
     ap.add_argument("--key_layer", type=int, default=-1,
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
+    ap.add_argument("--ctx_rank", type=int, default=0,
+                    help="static key plus a contextual correction of this rank, zero at the start (model.py)")
     ap.add_argument("--ref_forms", type=float, default=0.0,
                     help="share of people named otherwise (full / long / shared first names) and of deeds told "
                          "otherwise (pronoun, a relative's deed): village.REF_FORMS")
@@ -159,7 +161,7 @@ def main():
     world.REF_FORMS = args.ref_forms
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
-                    key_layer=args.key_layer, key_dim=args.key_dim)
+                    key_layer=args.key_layer, key_dim=args.key_dim, ctx_rank=args.ctx_rank)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:
