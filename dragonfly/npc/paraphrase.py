@@ -1,7 +1,7 @@
 """Does memory survive wording the training templates never used? A game writes its own sentences.
 
-`--make` asks the chat server (Qwen4) to reword held-out event sentences (same person, same deed); `--ckpt`
-then lives the same lives twice, once with the template sentence and once with its rewording, and compares
+`--make` asks the chat server (Qwen4) to reword event sentences (same person, same deed), held-out ones unless
+`--split train` (training names and deeds only, so the test sentences stay unseen); `--ckpt` then lives the same lives twice, once with the template sentence and once with its rewording, and compares
 the meeting decisions (1-3 people, a distraction, then meet one of them; random drives).
 
     uv run python -m dragonfly.npc.paraphrase --make runs/npc/paraphrase-events.json
@@ -29,10 +29,10 @@ def make(args):
 
     wait_ready()
     rng = random.Random(7)
-    items = []
+    names, items = V.TRAIN_NAMES if args.split == "train" else V.TEST_NAMES, []
     for _ in range(args.n):
-        n, k = rng.choice(V.TEST_NAMES), rng.choice(V.KINDS)
-        items.append({"name": n, "kind": k, "text": V.ev(rng, SP, n, k).text})
+        n, k = rng.choice(names), rng.choice(V.KINDS)
+        items.append({"name": n, "kind": k, "text": V.ev(rng, args.split, n, k).text})
 
     def ask(it):
         c = chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": it["text"].strip()}],
@@ -41,7 +41,8 @@ def make(args):
 
     out = []
     for it, p in zip(items, pmap(ask, items)):
-        if re.search(rf"\b{it['name']}\b", p) and p.strip() != it["text"].strip():
+        # a longer answer is the model talking about the task
+        if re.search(rf"\b{it['name']}\b", p) and p.strip() != it["text"].strip() and len(p) < 160:
             out.append(it | {"para": " " + p})
     json.dump(out, open(args.make, "w"), indent=1)
     print(f"kept {len(out)}/{len(items)}")
@@ -79,6 +80,7 @@ def evaluate(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", help="write reworded held-out events here (needs the chat server)")
+    ap.add_argument("--split", default=SP, choices=("train", SP), help="--make: whose names and deeds")
     ap.add_argument("--n", type=int, default=600)
     ap.add_argument("--ckpt")
     ap.add_argument("--events", default="runs/npc/paraphrase-events.json")
