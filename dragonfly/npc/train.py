@@ -14,7 +14,7 @@ import torch.nn.functional as F
 
 from dragonfly.core import metabolic_write_weight
 from dragonfly.npc import village as world
-from dragonfly.npc.distill import distill_loss
+from dragonfly.npc.distill import distill_loss, seq_distill_loss
 from dragonfly.npc.model import NPCAgent, NPCConfig
 
 QUIET = ("neutral", "distract")
@@ -127,6 +127,8 @@ def main():
     ap.add_argument("--distill_delay", type=int, default=0,
                     help="step the distillation starts ramping in; the heads are also saved just before it (-pre)")
     ap.add_argument("--distill_len", type=int, default=24, help="teacher continuation tokens per probe")
+    ap.add_argument("--seq_distill", help="a teacher_llm.py pool: lives are drawn from it and --distill weighs "
+                                          "the cross-entropy of its teacher's words (sequence-level)")
     ap.add_argument("--init", help="start from these trained heads (fine-tuning)")
     ap.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer (model.py)")
     ap.add_argument("--train_only", default="", help="comma-separated parameter-name prefixes to train; the rest stay frozen")
@@ -166,6 +168,7 @@ def main():
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
     )
+    pool = torch.load(args.seq_distill, weights_only=False) if args.seq_distill else None
     log, t0 = [], time.time()
     for it in range(args.steps):
         opt.zero_grad(set_to_none=True)
@@ -174,9 +177,18 @@ def main():
         if args.distill_delay and it == args.distill_delay:
             agent.save(args.save.replace(".pt", "-pre.pt"), {"args": vars(args), "log": log})
         for _ in range(args.accum):
-            lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
+            if pool:
+                pick = rng.sample(range(len(pool["lives"])), args.batch_size)
+                lives = [pool["lives"][i] for i in pick]
+            else:
+                lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
             out, W_end = run_lives(agent, enc, lives, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
-            dist = distill_loss(agent, enc.tok, rng, lives, W_end, args.distill_len) if w_d > 0 else torch.zeros(())
+            if w_d <= 0:
+                dist = torch.zeros(())
+            elif pool:
+                dist = seq_distill_loss(agent, enc.tok, [pool["items"][i] for i in pick], W_end)
+            else:
+                dist = distill_loss(agent, enc.tok, rng, lives, W_end, args.distill_len)
             ce_sum, n_lab, wc, qc, n_q, klv = 0.0, 0, 0.0, 0.0, 0, 0.0
             acc = {}
             for logits, b, gsum, dW, kl in out:

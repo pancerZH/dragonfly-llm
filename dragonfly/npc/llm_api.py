@@ -41,6 +41,19 @@ def choose(messages, options, **kw):
     return lp, c["usage"]
 
 
+def wait_ready(url=URL, timeout=900):
+    """Block until the server answers (it takes ~45 s to load after a start); raise after timeout seconds."""
+    t0 = time.time()
+    while True:
+        try:
+            chat([{"role": "user", "content": "hi"}], url=url)
+            return
+        except OSError:
+            if time.time() - t0 > timeout:
+                raise
+            time.sleep(5)
+
+
 def pmap(fn, items, workers=16):
     with ThreadPoolExecutor(workers) as ex:
         return list(ex.map(fn, items))

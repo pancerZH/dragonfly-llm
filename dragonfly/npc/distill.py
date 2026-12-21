@@ -7,6 +7,10 @@ the student (the same LM with the life's W and the drives) reads `prompt + conti
 KL(teacher || student) over the whole vocabulary at every continuation position; its gradient reaches
 the write heads through the life (BPTT) and M_phys through the drives.
 
+Sequence-level (seq_distill_loss): a teacher with another vocabulary (teacher_llm.py, a big chat model)
+wrote one continuation per probe of a fixed pool of training lives; the student learns its words by
+cross-entropy.
+
 The prompts here are training prompts; open_gen.py keeps its own three as held-out tasks.
 """
 
@@ -87,3 +91,18 @@ def distill_loss(agent, tok, rng, lives, W, n_new=24, temp=1.0):
     pos = torch.tensor([[len(pre) + len(p) - 1 + j for j in range(n_new)] for p in P], device="cuda")
     s_lp = F.log_softmax(agent.lm.lm_head(h[torch.arange(len(rows), device="cuda")[:, None], pos]).float(), -1)
     return (t_lp.exp() * (t_lp - s_lp)).sum(-1).mean()
+
+
+def seq_distill_loss(agent, tok, items, W):
+    """Cross-entropy of a teacher's own words: the student (the lives' memory W, the probe's drives, nothing
+    in context) reads prompt + continuation. items: (prompt, continuation, state) per life."""
+    pre = tok("")["input_ids"]
+    P = [tok(p, add_special_tokens=False)["input_ids"] for p, _, _ in items]
+    C = [tok(c, add_special_tokens=False)["input_ids"] for _, c, _ in items]
+    ids, mask = _pad([pre + p + c for p, c in zip(P, C)], tok.pad_token_id)
+    state = torch.tensor([s for _, _, s in items], device="cuda", dtype=torch.float)
+    h = agent.step(ids, mask, mask.sum(1) - 1, ids[:, :1], state, W, write=False, return_hidden=True)[3]
+    rows = [i for i, c in enumerate(C) for _ in c]
+    pos = [len(pre) + len(p) - 1 + j for p, c in zip(P, C) for j in range(len(c))]
+    tgt = torch.tensor([x for c in C for x in c], device="cuda")
+    return F.cross_entropy(agent.lm.lm_head(h[rows, pos]).float(), tgt)

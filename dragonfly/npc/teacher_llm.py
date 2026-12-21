@@ -1,0 +1,99 @@
+"""Teacher text for sequence-level distillation: a big chat model (llm_api) continues the training prompts.
+
+A fixed pool of training lives (village.sample_life, the same world settings as the training run), one probe
+per life (distill.probe: the people it knows with their latest deed, a prompt, a drive state), and one
+continuation from the server's model told the summary and asked to continue the prompt in character.
+train.py --seq_distill draws its lives from the pool and learns the continuations by cross-entropy.
+
+    uv run python -m dragonfly.npc.teacher_llm --n 20000 --min_cast 1 --drive_dropout 0.2 --out data/npc/teacher-q4.pt
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import re
+import time
+from pathlib import Path
+
+import torch
+
+from dragonfly.npc import village as V
+from dragonfly.npc.distill import probe
+from dragonfly.npc.llm_api import URL, chat, pmap, wait_ready
+
+SYSTEM = ("You are a villager in a story. The user tells you what you know and how you feel, then gives the start "
+          "of a line. Write only the words that come next, ending the sentence (and closing the quote if the line "
+          "opens one). One short sentence; do not repeat the start.\n"
+          "The story calls you \"you\": outside quotes keep it so (\"You smile at him.\", \"You say that he is kind.\"); "
+          "only inside quotes say \"I\".\n"
+          "Let what you know about the person and how you feel show: warm to someone who has been good to you, wary "
+          "of a cheat, afraid of someone dangerous. Someone you have never met is just a stranger: be plain or polite "
+          "with them, unless you feel afraid.")
+
+
+def finish(text, prompt):
+    """The continuation joined to its prompt: a space after a word, none after an open quote; speech ends at
+    its closing quote, the rest at the first sentence end."""
+    text = text.strip().strip("*").strip()
+    if prompt.endswith('"'):
+        text = text.lstrip('"').split('"')[0].strip()
+        return text + '"' if len(text.split()) >= 2 else ""
+    if text.startswith('"'):  # speech where the line wants an act: dropped
+        return ""
+    quote = False
+    for i, ch in enumerate(text):
+        quote ^= ch == '"'
+        if (ch in ".!?\n" and not quote) or (ch == '"' and not quote):  # a sentence end, or the end of a quote
+            text = text[:i + 1]
+            break
+    return " " + text.strip() if len(text.split()) >= 2 and text.count('"') % 2 == 0 else ""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=20000, help="lives in the pool")
+    ap.add_argument("--k_steps", type=int, default=16)
+    ap.add_argument("--min_cast", type=int, default=2)
+    ap.add_argument("--drive_dropout", type=float, default=0.0)
+    ap.add_argument("--hungry_trade", type=float, default=0.4)
+    ap.add_argument("--temp", type=float, default=0.8)
+    ap.add_argument("--seed", type=int, default=11)
+    ap.add_argument("--url", default=URL)
+    ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    wait_ready(args.url)
+    V.MIN_CAST, V.DRIVE_DROPOUT, V.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
+    rng = random.Random(args.seed)
+    lives = [V.sample_life(rng, args.k_steps, "train") for _ in range(args.n)]
+    probes = [probe(rng, life) for life in lives]
+    probes = [(*p, next(n for n in V.NAMES if re.search(rf"\b{n}\b", p[1]))) for p in probes]  # who is asked about
+
+    def ask(pr):
+        summary, prompt, _, name = pr
+        if not re.search(rf"\b{name}\b", summary):
+            summary += f" You have never met {name}."
+        c = chat([{"role": "system", "content": SYSTEM},
+                  {"role": "user", "content": f"What you know and feel:{summary}\n\n"
+                                              f"Start of the line: {prompt.strip()}"}],
+                 max_tokens=48, temperature=args.temp, url=args.url)
+        return c["message"]["content"] or ""
+
+    t0 = time.time()
+    raw = []
+    for i in range(0, len(probes), 1000):
+        raw += pmap(ask, probes[i:i + 1000], args.workers)
+        print(f"{len(raw)}/{len(probes)} in {time.time() - t0:.0f}s", flush=True)
+    items = [(p, finish(r, p), s) for (_, p, s, _), r in zip(probes, raw)]
+    keep = [i for i, (_, c, _) in enumerate(items) if c]
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"lives": [lives[i] for i in keep], "items": [items[i] for i in keep],
+                "summaries": [probes[i][0] for i in keep], "args": vars(args)}, args.out)
+    print(f"{len(keep)}/{len(items)} kept in {time.time() - t0:.0f}s")
+    for i in keep[:12]:
+        print(repr(probes[i][0][-90:]), "|", items[i][0] + items[i][1])
+
+
+if __name__ == "__main__":
+    main()
