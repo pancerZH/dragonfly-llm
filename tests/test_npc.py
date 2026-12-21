@@ -285,10 +285,20 @@ def test_only_the_pointer_gate_lets_the_end_of_a_sentence_choose_between_two_tok
     h = torch.randn(1, 5, 32)
     h = torch.cat([h, h])
     h[1, 4] = torch.randn(32)  # same words, another ending
-    gap = lambda a: (lambda g: torch.logit(g[:, 0]) - torch.logit(g[:, 1]))(  # noqa: E731
-        a.write_head.write(h, torch.randn(2, 5, 32), torch.ones(2, 5), torch.tensor([4, 4]), a.init_W(2, "cpu"))[1])
+    keys = torch.eye(32)[:5].expand(2, 5, 32)  # one row of W per token: its norm is that token's share of the write
+
+    def shares(a):
+        with torch.no_grad():
+            a.write_head.gate_tok.bias.fill_(20.0)  # every gate wide open (saturated)
+        W, _ = a.write_head.write(h, keys, torch.ones(2, 5), torch.tensor([4, 4]), a.init_W(2, "cpu"))
+        g = W[:, :5].norm(dim=-1)
+        return g / g.sum(1, keepdim=True)
+
+    a, b = shares(static)
+    assert torch.allclose(a, b, atol=1e-4)
+    shares(agent)[0, 0].backward()
+    assert agent.write_head.point_k.weight.grad.abs().max() > 1e-3  # still learns although the gates are saturated
     with torch.no_grad():
         agent.write_head.point_k.weight.normal_(std=0.5)
-        a, b = gap(static)
-        c, d = gap(agent)
-    assert torch.allclose(a, b, atol=1e-4) and not torch.allclose(c, d, atol=1e-2)
+        c, d = shares(agent)
+    assert not torch.allclose(c, d, atol=1e-2)

@@ -10,7 +10,9 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
         `W_{t+1} = W_t + sum_j g_j u_j (v - u_j^T W_t)^T`
     That gate adds a term per token and a term per sentence, so which of two names gets more is settled before
     the deed is read ("Sam is the smith, Leo the baker. The baker hit you."). With `gate_rank > 0` the finished
-    sentence can point at the token to write to: `+ q(h_last) . k(h_j) / rank`, `k = 0` at the start.
+    sentence points at the token to write to, and the tokens compete for the one unit of writing:
+        `g = g_raw e^p / max(1, sum_j g_raw_j e^p_j)`,  `p_j = q(h_last) . k(h_j) / rank`,  `k = 0` at the start.
+    (Inside the sigmoid `p` would not learn: with two names both gates sit near 1, where it has no gradient.)
   - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
     huge outlier activations):  `h <- h + sum_m c_m(s) ((rms(h) @ R_m) @ L_m^T)`, `c(s_0) = 0`.
   - optionally (`style_layer >= 0`) a second read of the same `W` for the way the NPC talks, added after
@@ -76,11 +78,12 @@ class CausalWriteHead(nn.Module):
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
         v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
         v = (v_raw * torch.rsqrt(1.0 + (v_raw * v_raw).sum(-1, keepdim=True)))[:, None, :]
-        logit = self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]
+        g_raw = torch.sigmoid(self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]) * mask[..., None]
+        g = g_raw
         if self.gate_rank > 0:
-            logit = logit + torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last))[..., None] / self.gate_rank
-        g_raw = torch.sigmoid(logit) * mask[..., None]
-        g = g_raw / g_raw.sum(dim=1, keepdim=True).clamp_min(1.0)
+            p = torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last))[..., None] / self.gate_rank
+            g = g * p.clamp(-10, 10).exp()
+        g = g / g.sum(dim=1, keepdim=True).clamp_min(1.0)
         err = v - torch.bmm(u, W)
         dW = torch.bmm(u.transpose(1, 2), g * err)
         return W + dW, g_raw.squeeze(-1)
