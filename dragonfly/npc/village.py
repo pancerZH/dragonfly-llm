@@ -236,10 +236,10 @@ def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
     return Step(text, "event", s, name=n, tag=kind)
 
 
-# Other ways to name a person or tell a deed (static_key.py holds the held-out ones). Off unless REF_FORMS > 0:
-# then that share of a cast is named by a full name, a long (multi-token) name, or two share a first name, and
-# that share of deeds is told with a pronoun ("n came by. Then she ...") or is done by n's relative (n gets nothing).
-REF_FORMS = 0.0
+# Other ways to name a person or tell a deed (static_key.py holds the held-out ones), as shares, all off by default:
+# people with a full or a long (multi-token) name, casts where two share a first name, deeds told with a pronoun
+# ("n came by. Then she ..."), and deeds done by n's relative (n gets nothing).
+NAME_FORMS = SHARED_FIRST = PRONOUN_DEEDS = KIN_DEEDS = 0.0
 SURNAMES = ["Carter", "Wood", "Stone", "Hill", "Ward", "Young", "Price", "Hunt", "Fletcher", "Thatcher", "Clark",
             "Wright", "Taylor", "Harper", "Mercer", "Webb"]
 LONG_NAMES = ["Aldric", "Belisande", "Corvina", "Desmond", "Eulalia", "Fenwickshire", "Galadric", "Hildegard", "Isadora",
@@ -252,16 +252,16 @@ KIN = ["son", "daughter", "uncle", "aunt", "wife", "husband", "friend", "nephew"
 
 def make_cast(rng, names, m):
     cast = rng.sample(names, m)
-    if REF_FORMS <= 0:
+    if NAME_FORMS <= 0 and SHARED_FIRST <= 0:
         return cast
     longs = rng.sample(LONG_NAMES, m)
     for i, n in enumerate(cast):
         r = rng.random()
-        if r < REF_FORMS / 2:
+        if r < NAME_FORMS / 2:
             cast[i] = f"{n} {rng.choice(SURNAMES)}"
-        elif r < REF_FORMS:
+        elif r < NAME_FORMS:
             cast[i] = longs[i]
-    if m >= 2 and rng.random() < REF_FORMS:  # two people share a first name; the surname tells them apart
+    if m >= 2 and rng.random() < SHARED_FIRST:  # two people share a first name; the surname tells them apart
         a, b = rng.sample(SURNAMES, 2)
         first = cast[0].split()[0]
         cast[0], cast[1] = f"{first} {a}", f"{first} {b}"
@@ -270,12 +270,12 @@ def make_cast(rng, names, m):
 
 def deed(rng, split, n, kind, acts, s):
     """An event: n's deed (recorded in acts), told plainly, with a pronoun, or done by n's relative (not recorded)."""
-    form = rng.choice(("pronoun", "kin")) if REF_FORMS > 0 and rng.random() < REF_FORMS else "plain"
-    if form == "kin":
+    r = rng.random() if PRONOUN_DEEDS + KIN_DEEDS > 0 else 1.0  # no draw when off: older runs' lives stay the same
+    if r < KIN_DEEDS:
         text = f" {n}'s {rng.choice(KIN)} {rng.choice(ACTIONS[kind][split])}."
         return Step(text, "event", s, tag=kind)
     acts.setdefault(n, []).append(kind)
-    if form == "pronoun":
+    if r < KIN_DEEDS + PRONOUN_DEEDS:
         text = f" {n} came by {rng.choice(PLACES)}. Then {rng.choice(['he', 'she'])} {rng.choice(ACTIONS[kind][split])}."
         return Step(text, "event", s, name=n, tag=kind)
     return ev(rng, split, n, kind, s)

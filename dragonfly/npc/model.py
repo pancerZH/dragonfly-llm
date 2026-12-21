@@ -14,7 +14,7 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
     that layer (after the write and `M_phys` when it is the split layer):  `h <- h + (u @ W_t) @ V_style`.
     `V_style` starts at 0, so a checkpoint without it reads as before.
   - optionally (`ctx_rank > 0`) a contextual correction of the static key, from the split layer's hidden state:
-        `u' = normalize(u + (rms(h) @ A) @ B)`,  `B = 0` at the start.
+        `u' = normalize(u + (rms(h) @ A) @ B / sqrt(d))`,  `B = 0` at the start.
     The write uses `u'`; what `u'` finds beyond `u` is read right there, in units of the hidden state's rms:
         `h <- h + rms_of(h) * ((u' - u) @ W_t) @ V_ctx`
     so "he" or a full name can reach the person's key, and a static-key checkpoint starts out unchanged.
@@ -217,7 +217,9 @@ class NPCAgent(nn.Module):
             u = F.normalize(self.key_proj(F.rms_norm(h.float(), (self.d_model,))), dim=-1, eps=1e-6)
             ctx["uW"] = torch.bmm(u, ctx["W"])
         elif self.cfg.ctx_rank > 0:
-            u = F.normalize(u + F.rms_norm(h.float(), (self.d_model,)) @ self.ctx_a @ self.ctx_b, dim=-1, eps=1e-6)
+            # / sqrt(d): else Adam's per-entry steps make the correction outgrow the unit static key in a few steps
+            corr = F.rms_norm(h.float(), (self.d_model,)) @ self.ctx_a @ self.ctx_b * self.d_model**-0.5
+            u = F.normalize(u + corr, dim=-1, eps=1e-6)
             found = torch.bmm(u, ctx["W"]) - ctx["uW"]
             ctx["uW"] = ctx["uW"] + found
         if ctx["write"]:
