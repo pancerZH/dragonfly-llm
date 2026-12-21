@@ -6,6 +6,10 @@ continuation from the server's model told the summary and asked to continue the 
 train.py --seq_distill draws its lives from the pool and learns the continuations by cross-entropy.
 
     uv run python -m dragonfly.npc.teacher_llm --n 20000 --min_cast 1 --drive_dropout 0.2 --out data/npc/teacher-q4.pt
+
+With --opengen, the same model continues open_gen's held-out items instead (its ceiling as a teacher), with
+this teacher prompt (chat-qwen4) and with open_gen's own chat prompt (chat-qwen4-plain), into an open_gen-style
+JSON that judge_llm scores.
 """
 
 from __future__ import annotations
@@ -50,6 +54,34 @@ def finish(text, prompt):
     return " " + text.strip() if len(text.split()) >= 2 and text.count('"') % 2 == 0 else ""
 
 
+def ask(summary, prompt, name, system, temp, url):
+    if not re.search(rf"\b{name}\b", summary) and system == SYSTEM:
+        summary += f" You have never met {name}."
+    c = chat([{"role": "system", "content": system},
+              {"role": "user", "content": f"What you know and feel:{summary or ' nothing special.'}\n\n"
+                                          f"Start of the line: {prompt.strip()}"}],
+             max_tokens=48, temperature=temp, url=url)
+    return c["message"]["content"] or ""
+
+
+def opengen(args):
+    """Continue open_gen's items; stored as open_gen stores them (no joining space, no closing quote)."""
+    import json
+
+    from dragonfly.npc.open_gen import CHAT_SYSTEM
+
+    d = json.load(open(args.opengen))
+    items = d["items"]
+    for key, system in (("chat-qwen4", SYSTEM), ("chat-qwen4-plain", CHAT_SYSTEM)):
+        raw = pmap(lambda it: ask(it["facts"], it["text"], it["name"], system, args.temp, args.url), items, args.workers)
+        for it, r in zip(items, raw):
+            it[key] = {"text": finish(r, it["text"]).strip().removesuffix('"')}
+        print(key, "done", flush=True)
+    keep = ("prompt", "state", "target", "other", "name", "facts", "text", "chat-qwen4", "chat-qwen4-plain")
+    json.dump({"source": args.opengen, "methods": {"chat-qwen4": {}, "chat-qwen4-plain": {}},
+               "items": [{k: it[k] for k in keep} for it in items]}, open(args.out, "w"), indent=1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=20000, help="lives in the pool")
@@ -61,29 +93,26 @@ def main():
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--url", default=URL)
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--opengen", help="continue this open_gen output's held-out items instead of building a pool")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     wait_ready(args.url)
+    if args.opengen:
+        return opengen(args)
     V.MIN_CAST, V.DRIVE_DROPOUT, V.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
     rng = random.Random(args.seed)
     lives = [V.sample_life(rng, args.k_steps, "train") for _ in range(args.n)]
     probes = [probe(rng, life) for life in lives]
     probes = [(*p, next(n for n in V.NAMES if re.search(rf"\b{n}\b", p[1]))) for p in probes]  # who is asked about
 
-    def ask(pr):
+    def one(pr):
         summary, prompt, _, name = pr
-        if not re.search(rf"\b{name}\b", summary):
-            summary += f" You have never met {name}."
-        c = chat([{"role": "system", "content": SYSTEM},
-                  {"role": "user", "content": f"What you know and feel:{summary}\n\n"
-                                              f"Start of the line: {prompt.strip()}"}],
-                 max_tokens=48, temperature=args.temp, url=args.url)
-        return c["message"]["content"] or ""
+        return ask(summary, prompt, name, SYSTEM, args.temp, args.url)
 
     t0 = time.time()
     raw = []
     for i in range(0, len(probes), 1000):
-        raw += pmap(ask, probes[i:i + 1000], args.workers)
+        raw += pmap(one, probes[i:i + 1000], args.workers)
         print(f"{len(raw)}/{len(probes)} in {time.time() - t0:.0f}s", flush=True)
     items = [(p, finish(r, p), s) for (_, p, s, _), r in zip(probes, raw)]
     keep = [i for i, (_, c, _) in enumerate(items) if c]
