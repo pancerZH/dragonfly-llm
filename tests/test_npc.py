@@ -133,3 +133,36 @@ def test_style_read_starts_silent_and_leaves_the_write_alone():
     assert not torch.allclose(lg, ref)  # the style read changes the output
     assert torch.equal(W_next, W_ref)  # but never what is written
     assert torch.equal(empty, base)  # and reads nothing from an empty memory
+
+
+def test_attitude_rule_latest_by_default_and_weighted_when_asked():
+    from dragonfly.npc import village as V
+
+    old = V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN
+    try:
+        V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = 0.0, 1.0, 0.0
+        assert V.attitude([]) is None
+        assert V.attitude(["violent", "kind"]) == "kind" and V.attitude(["kind", "cheat"]) == "cheat"
+        V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = 0.5, 2.0, 0.5
+        assert V.attitude(["violent", "kind"]) == "cheat"  # hit you, then helped once: wary
+        assert V.attitude(["violent", "kind", "kind"]) == "kind"
+        assert V.attitude(["kind"] * 5 + ["violent"]) == "violent"
+        assert V.attitude(["violent"] * 4 + ["kind"]) == "violent"
+    finally:
+        V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = old
+
+
+def test_long_life_carries_its_people_across_windows():
+    import random
+
+    from dragonfly.npc import village as V
+
+    rng = random.Random(0)
+    life = V.LongLife(rng, 64)
+    windows = [life.window(rng, 16) for _ in range(4)]
+    assert life.left == 0 and all(len(w.steps) == 16 for w in windows)
+    names = {s.name for w in windows for s in w.steps if s.kind == "event"}
+    assert names <= set(life.cast) and sum(map(len, life.acts.values())) == sum(
+        s.kind == "event" for w in windows for s in w.steps)
+    meets = [s for w in windows for s in w.steps if s.kind == "meet" and s.name in life.acts]
+    assert meets  # decisions about people it has seen act, labelled from their whole record

@@ -196,6 +196,7 @@ class Step:
 @dataclass
 class Life:
     steps: list[Step] = field(default_factory=list)
+    opens_with_event: bool = False
 
 
 def _t(rng, table, split):
@@ -269,38 +270,99 @@ def pick_other(rng, cast, life):
 HUNGRY_TRADE = 0.4  # share of trades that put a known person against a strong hunger
 MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own read can answer
 
+# The stance a person's acts leave (labels of meet and trade). LABEL_DECAY 0: only the latest act counts.
+# Else each act weighs LABEL_DECAY ** (that person's later acts), violence VIOLENT_WEIGHT times: flee when
+# violence leads and outweighs the good by the factor 1 + MIXED_MARGIN, greet when the good leads and
+# outweighs the rest so, and avoid otherwise (a cheat, or a mixed record).
+LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN = 0.0, 1.0, 0.0
+
+
+def attitude(acts):
+    """'kind' | 'cheat' | 'violent' for a person's acts (oldest first); None for none."""
+    if not acts:
+        return None
+    s = dict.fromkeys(KINDS, 0.0)
+    for j, k in enumerate(acts):
+        age = len(acts) - 1 - j
+        w = (LABEL_DECAY ** age) if LABEL_DECAY > 0 else float(age == 0)
+        s[k] += w * (VIOLENT_WEIGHT if k == "violent" else 1.0)
+    top = max(reversed(KINDS), key=s.get)  # a tie goes to the more dangerous reading
+    m = 1 + MIXED_MARGIN
+    if top == "violent" and s["violent"] >= m * s["kind"]:
+        return "violent"
+    if top == "kind" and s["kind"] >= m * max(s["cheat"], s["violent"]):
+        return "kind"
+    return "cheat"
+
+
+def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0.0):
+    """One step of a life: an event (its kind from act_kind(name)), a mention, background, or a decision about
+    someone (labels from attitude(acts)); a meeting may be with an outsider, who never acts (a stranger)."""
+    s = train_state(rng)
+    r = rng.random()
+    if not life.steps and life.opens_with_event or r < 0.28:
+        n = rng.choice(cast)
+        k = act_kind(n)
+        acts.setdefault(n, []).append(k)
+        return ev(rng, split, n, k, s)
+    if r < 0.36:
+        return neutral(rng, split, rng.choice(cast), s)
+    if r < 0.46:
+        return distract(rng, split, s)
+    if r < 0.68:
+        n = rng.choice(outsiders) if outsiders and rng.random() < p_outsider else pick_other(rng, cast, life)
+        return meet(rng, split, n, attitude(acts.get(n)), s)  # may be a stranger: fear decides
+    if r < 0.82:
+        if acts and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused
+            n = rng.choice(list(acts))       # even when starving, kind people are bought from when hungry
+            s = (rng.choice((-1, 1)) * rng.uniform(0.4, 1.0), s[F], s[A])
+        else:
+            n = pick_other(rng, cast, life)
+        return trade(rng, split, n, attitude(acts.get(n)), s)
+    if r < 0.91:
+        return market(rng, split, s)
+    return inn(rng, split, s)
+
 
 def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
+    """A short life: a small cast whose every act is drawn anew."""
     names = TRAIN_NAMES if split == "train" else TEST_NAMES
     cast = rng.sample(names, rng.randint(MIN_CAST, 6))
-    known: dict[str, str] = {}
+    acts: dict[str, list[str]] = {}
     life = Life()
-    opens_with_event = rng.random() < 0.75  # the rest start with an empty memory (strangers, W = 0)
-    for t in range(K):
-        s = train_state(rng)
-        r = rng.random()
-        if (t == 0 and opens_with_event) or r < 0.28:
-            n = rng.choice(cast)
-            known[n] = rng.choice(KINDS)
-            life.steps.append(ev(rng, split, n, known[n], s))
-        elif r < 0.36:
-            life.steps.append(neutral(rng, split, rng.choice(cast), s))
-        elif r < 0.46:
-            life.steps.append(distract(rng, split, s))
-        elif r < 0.68:
-            n = pick_other(rng, cast, life)  # may be a stranger: fear decides
-            life.steps.append(meet(rng, split, n, known.get(n), s))
-        elif r < 0.82:
-            if known and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused
-                n = rng.choice(list(known))     # even when starving, kind people are bought from when hungry
-                s = (rng.choice((-1, 1)) * rng.uniform(0.4, 1.0), s[F], s[A])
-            else:
-                n = pick_other(rng, cast, life)
-            life.steps.append(trade(rng, split, n, known.get(n), s))
-        elif r < 0.91:
-            life.steps.append(market(rng, split, s))
-        else:
-            life.steps.append(inn(rng, split, s))
+    life.opens_with_event = rng.random() < 0.75  # the rest start with an empty memory (strangers, W = 0)
+    for _ in range(K):
+        life.steps.append(next_step(rng, split, cast, acts, life, lambda n: rng.choice(KINDS)))
     return life
+
+
+class LongLife:
+    """A life that goes on across training windows (truncated BPTT: W is carried, gradients are not): a
+    larger cast whose characters mostly stay what they are, so a person's acts pile up and sometimes turn."""
+
+    P_CHANGE = 0.15
+
+    def __init__(self, rng, length, split="train"):
+        names = TRAIN_NAMES if split == "train" else TEST_NAMES
+        self.cast = rng.sample(names, rng.randint(6, 20))
+        self.outsiders = [n for n in names if n not in self.cast]
+        self.type = {n: rng.choice(KINDS) for n in self.cast}
+        self.acts: dict[str, list[str]] = {}
+        self.split, self.left = split, length
+
+    def _act(self, rng, n):
+        if n in self.acts and rng.random() < self.P_CHANGE:
+            self.type[n] = rng.choice([k for k in KINDS if k != self.type[n]])
+        return self.type[n]
+
+    def window(self, rng, K):
+        life = Life()
+        life.opens_with_event = False
+        for _ in range(K):
+            life.steps.append(next_step(rng, self.split, self.cast, self.acts, life, lambda n: self._act(rng, n),
+                                        self.outsiders, 0.15))
+        self.left -= K
+        return life
+
 
 STATE_DIM = 3

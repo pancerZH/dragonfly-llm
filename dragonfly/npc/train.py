@@ -130,6 +130,12 @@ def main():
     ap.add_argument("--seq_distill", help="a teacher_llm.py pool: lives are drawn from it and --distill weighs "
                                           "the cross-entropy of its teacher's words (sequence-level)")
     ap.add_argument("--init", help="start from these trained heads (fine-tuning)")
+    ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN "
+                                                          "(0,1,0: only the latest act counts)")
+    ap.add_argument("--long_rows", type=int, default=0,
+                    help="rows of each batch that are long lives (village.LongLife) carried across steps: W goes "
+                         "on from the last window, gradients do not (truncated BPTT)")
+    ap.add_argument("--long_len", default="100,3000", help="a long life's length range in steps")
     ap.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer (model.py)")
     ap.add_argument("--train_only", default="", help="comma-separated parameter-name prefixes to train; the rest stay frozen")
     ap.add_argument("--seed", type=int, default=0)
@@ -141,6 +147,7 @@ def main():
     rng = random.Random(args.seed)
     dev = "cuda"
     world.MIN_CAST, world.DRIVE_DROPOUT, world.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
+    world.LABEL_DECAY, world.VIOLENT_WEIGHT, world.MIXED_MARGIN = map(float, args.label_rule.split(","))
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer)
     agent = NPCAgent(cfg).to(dev)
@@ -169,6 +176,11 @@ def main():
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
     )
     pool = torch.load(args.seq_distill, weights_only=False) if args.seq_distill else None
+    lo, hi = map(int, args.long_len.split(","))
+    longs = [world.LongLife(rng, rng.randint(lo, hi)) for _ in range(args.long_rows)]
+    for L in longs:  # stagger the ages so a batch holds young and old lives
+        L.left = rng.randint(args.k_steps, L.left)
+    W_long = agent.init_W(args.long_rows, dev) if longs else None
     log, t0 = [], time.time()
     for it in range(args.steps):
         opt.zero_grad(set_to_none=True)
@@ -181,8 +193,18 @@ def main():
                 pick = rng.sample(range(len(pool["lives"])), args.batch_size)
                 lives = [pool["lives"][i] for i in pick]
             else:
-                lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size)]
-            out, W_end = run_lives(agent, enc, lives, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
+                lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(args.batch_size - len(longs))]
+            W0 = None
+            if longs:
+                lives += [L.window(rng, args.k_steps) for L in longs]
+                W0 = torch.cat([agent.init_W(len(lives) - len(longs), dev), W_long])
+            out, W_end = run_lives(agent, enc, lives, W=W0, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
+            if longs:
+                W_long = W_end[-len(longs):].detach().clone()
+                for j, L in enumerate(longs):
+                    if L.left <= 0:
+                        longs[j] = world.LongLife(rng, rng.randint(lo, hi))
+                        W_long[j] = 0
             if w_d <= 0:
                 dist = torch.zeros(())
             elif pool:

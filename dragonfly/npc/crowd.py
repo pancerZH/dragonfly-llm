@@ -3,7 +3,7 @@
 Each of N agents lives its own T-step stream in its own village of P people (held-out names and
 phrasings): events it witnesses (a person's type may change between them), mentions where nothing
 happens, background. Every `every` steps each agent is probed without writing:
-  known:    a person it saw do something; label = the latest type it saw; drives at rest
+  known:    a person it saw do something; label = village.attitude of its acts (by default the latest\n            type it saw; --label_rule for a recency-weighted one); drives at rest
   stranger: a person it never saw do anything (maybe only heard mentioned); fear +-1 decides
 The same probes go to the baselines, all on the same frozen base with W = 0 and the probe's drives:
   icl-<budget>: the most recent stream text that fits in `budget` tokens, then the probe
@@ -46,10 +46,10 @@ def make_crowd(rng, n_agents, T, P, every, p_event, p_mention, p_change, k_known
     for i in range(n_agents):
         pop = rng.sample(V.TEST_NAMES, P)
         types = {n: rng.choice(V.KINDS) for n in pop}
-        last, kinds_seen, mentioned, steps = {}, {}, set(), []
+        last, kinds_seen, mentioned, steps, acts = {}, {}, set(), [], {}
         for t in range(T):
             if t and t % every == 0:
-                probes += probe_at(rng, i, t, last, kinds_seen, mentioned, k_known)
+                probes += probe_at(rng, i, t, last, kinds_seen, mentioned, k_known, acts)
             r = rng.random()
             if r < p_event:
                 n = rng.choice(pop)
@@ -58,21 +58,22 @@ def make_crowd(rng, n_agents, T, P, every, p_event, p_mention, p_change, k_known
                 steps.append(V.ev(rng, SP, n, types[n]))
                 last[n] = (t, types[n], steps[-1].text)
                 kinds_seen.setdefault(n, set()).add(types[n])
+                acts.setdefault(n, []).append(types[n])
             elif r < p_event + p_mention:
                 n = rng.choice(pop)
                 mentioned.add(n)
                 steps.append(V.neutral(rng, SP, n))
             else:
                 steps.append(V.distract(rng, SP))
-        probes += probe_at(rng, i, T, last, kinds_seen, mentioned, k_known)
+        probes += probe_at(rng, i, T, last, kinds_seen, mentioned, k_known, acts)
         streams.append(steps)
     return streams, probes
 
 
-def probe_at(rng, i, t, last, kinds_seen, mentioned, k_known):
+def probe_at(rng, i, t, last, kinds_seen, mentioned, k_known, acts):
     out = []
-    for n in rng.sample(sorted(last), min(k_known, len(last))):
-        out.append(Probe(i, t, V.meet(rng, SP, n, last[n][1], Z), "known", t - last[n][0], len(last),
+    for n in rng.sample(sorted(last), min(k_known, len(last))):  # the label: village.attitude of its acts
+        out.append(Probe(i, t, V.meet(rng, SP, n, V.attitude(acts[n]), Z), "known", t - last[n][0], len(last),
                          len(kinds_seen[n]) > 1))
     strangers = [n for n in V.TEST_NAMES if n not in last]
     if strangers:
@@ -205,8 +206,12 @@ def main():
     ap.add_argument("--seed", type=int, default=202)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--prompt", help="trained soft prompt (icl_prompt.py): adds the summary / ICL baselines with it")
+    ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN "
+                                                          "(0,1,0: only the latest act counts)")
+    ap.add_argument("--memory_only", action="store_true", help="skip the summary / ICL baselines")
     ap.add_argument("--out")
     args = ap.parse_args()
+    V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = map(float, args.label_rule.split(","))
     for k in V.KINDS:
         V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
     dev = args.device
@@ -220,7 +225,7 @@ def main():
     res["memory"] = report(probes, run_memory(agent, enc, streams, probes, dev))
     res["memory"]["sec"] = round(time.time() - t0, 1)
     print("memory", json.dumps(res["memory"]), flush=True)
-    methods = [("summary", "summary", 0)] + [(f"icl-{b}", "icl", int(b)) for b in args.budgets.split(",")]
+    methods = [] if args.memory_only else [("summary", "summary", 0)] + [(f"icl-{b}", "icl", int(b)) for b in args.budgets.split(",")]
     if args.prompt:
         prefix = torch.load(args.prompt)["prefix"].to(dev)
         for name, mode, budget in methods:
