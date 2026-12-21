@@ -111,3 +111,25 @@ def test_soft_prefix_equals_the_same_embeddings_as_tokens():
         ref, _, _ = agent.step(full_ids, full_mask, last + 2, cand, torch.full((3, 3), 0.5), agent.init_W(3, "cpu"),
                                write=False)
     assert torch.allclose(lg, ref, atol=1e-5)
+
+
+def test_style_read_starts_silent_and_leaves_the_write_alone():
+    agent = tiny_agent()
+    torch.manual_seed(1)
+    styled = NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, style_layer=1), lm=agent.lm,
+                      dtype=torch.float32)
+    styled.load_state_dict(agent.state_dict(), strict=False)
+    ids, mask, last, cand = batch()
+    s = torch.rand(3, 3)
+    with torch.no_grad():
+        _, W, _ = agent.step(ids, mask, last, cand, s, agent.init_W(3, "cpu"))
+        ref, W_ref, _ = agent.step(ids, mask, last, cand, s, W)
+        same, _, _ = styled.step(ids, mask, last, cand, s, W)
+        styled.v_style.normal_()
+        lg, W_next, _ = styled.step(ids, mask, last, cand, s, W)
+        empty, _, _ = styled.step(ids, mask, last, cand, s, torch.zeros_like(W))
+        base, _, _ = agent.step(ids, mask, last, cand, s, torch.zeros_like(W))
+    assert torch.equal(same, ref)  # V_style = 0: the old checkpoint's behaviour
+    assert not torch.allclose(lg, ref)  # the style read changes the output
+    assert torch.equal(W_next, W_ref)  # but never what is written
+    assert torch.equal(empty, base)  # and reads nothing from an empty memory

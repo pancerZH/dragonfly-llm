@@ -128,6 +128,8 @@ def main():
                     help="step the distillation starts ramping in; the heads are also saved just before it (-pre)")
     ap.add_argument("--distill_len", type=int, default=24, help="teacher continuation tokens per probe")
     ap.add_argument("--init", help="start from these trained heads (fine-tuning)")
+    ap.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer (model.py)")
+    ap.add_argument("--train_only", default="", help="comma-separated parameter-name prefixes to train; the rest stay frozen")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
@@ -138,7 +140,7 @@ def main():
     dev = "cuda"
     world.MIN_CAST, world.DRIVE_DROPOUT, world.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
-                    state_dim=world.STATE_DIM, state_channels=args.state_channels)
+                    state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:
@@ -153,10 +155,14 @@ def main():
                 setattr(modeling, fn, torch.compiler.disable(getattr(modeling, fn)))
         agent.body.compile(dynamic=True)
     enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
-    gate = [p for n, p in agent.named_parameters() if n.startswith(("write_head.gate_tok.", "write_head.gate_sent."))]
-    rest = [p for p in agent.trainable_parameters() if all(p is not q for q in gate)]
-    opt = torch.optim.AdamW([{"params": rest}, {"params": gate, "lr": args.lr * args.gate_lr_mult}],
-                            lr=args.lr, weight_decay=0.0)
+    if args.train_only:
+        for n, p in agent.named_parameters():
+            p.requires_grad_(not n.startswith("lm.") and n.startswith(tuple(args.train_only.split(","))))
+    named = [(n, p) for n, p in agent.named_parameters() if p.requires_grad]
+    gate = [p for n, p in named if n.startswith(("write_head.gate_tok.", "write_head.gate_sent."))]
+    rest = [p for n, p in named if all(p is not q for q in gate)]
+    groups = [{"params": rest}] + ([{"params": gate, "lr": args.lr * args.gate_lr_mult}] if gate else [])
+    opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
     )
@@ -191,7 +197,7 @@ def main():
             w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
             loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + w_d * dist
             (loss / args.accum).backward()
-        torch.nn.utils.clip_grad_norm_(agent.trainable_parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0)
         opt.step(); sched.step()
         if it % args.log_every == 0 or it == args.steps - 1:
             row = {"it": it, "ce": round(float(ce.detach()), 4),

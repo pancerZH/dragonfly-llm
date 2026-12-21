@@ -10,6 +10,9 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
         `W_{t+1} = W_t + sum_j g_j u_j (v - u_j^T W_t)^T`
   - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
     huge outlier activations):  `h <- h + sum_m c_m(s) ((rms(h) @ R_m) @ L_m^T)`, `c(s_0) = 0`.
+  - optionally (`style_layer >= 0`) a second read of the same `W` for the way the NPC talks, added after
+    that layer (after the write and `M_phys` when it is the split layer):  `h <- h + (u @ W_t) @ V_style`.
+    `V_style` starts at 0, so a checkpoint without it reads as before.
 With `W = 0` and `s = s_0` the output is bit-identical to the plain LM.
 """
 
@@ -32,6 +35,7 @@ class NPCConfig:
     state_channels: int = 2
     state_rank: int = 8
     state_hidden: int = 16
+    style_layer: int = -1
 
 
 class CausalWriteHead(nn.Module):
@@ -134,6 +138,9 @@ class NPCAgent(nn.Module):
         )
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
+        if cfg.style_layer >= 0:
+            self.v_style = nn.Parameter(torch.zeros(cfg.concept_dim, d))
+            self.body.layers[cfg.style_layer].register_forward_hook(self._style_hook)
 
     @property
     def body(self) -> nn.Module:
@@ -176,6 +183,14 @@ class NPCAgent(nn.Module):
         h = self.state_matrix(h, ctx["state"])
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
+    def _style_hook(self, module, args, output):
+        ctx = self._ctx
+        if ctx is None or "uW" not in ctx:
+            return output
+        h = output[0] if isinstance(output, tuple) else output
+        h = h + (ctx["uW"] @ self.v_style * self.read_scale).to(h.dtype)
+        return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
+
     def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False,
              read_keep=None, prefix=None):
         """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
@@ -189,12 +204,13 @@ class NPCAgent(nn.Module):
             x0 = torch.cat([prefix.to(x0.dtype).expand(B, -1, -1), x0], 1)
             mask, last_idx = torch.cat([mask.new_ones(B, P), mask], 1), last_idx + P
         u = F.normalize(x0.float(), dim=-1, eps=1e-6)
-        read = torch.bmm(u, W) @ self.v_concept * self.read_scale
+        uW = torch.bmm(u, W)
+        read = uW @ self.v_concept * self.read_scale
         if read_keep is not None:
             read = read * read_keep[..., None]
         x = x0 + read.to(x0.dtype)
         self._ctx = {"x0": x0, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state,
-                     "write": write, "W_next": W, "g_raw": None}
+                     "write": write, "W_next": W, "g_raw": None, "uW": uW}
         try:
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:
