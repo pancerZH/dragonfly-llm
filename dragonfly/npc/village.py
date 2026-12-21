@@ -182,6 +182,33 @@ def summary_text(people, s=(0.0, 0.0, 0.0)):
     return "".join(STANCE[k].format(n=n) for n, k in people) + "".join(FEELING[d] for d in FEELING if s[d] > MARGIN)
 
 
+DEED = {"kind": "been good to you", "cheat": "cheated you", "violent": "hurt you"}
+TIMES = {1: "once", 2: "twice"}
+FEEL = {"kind": " You trust {n}.", "cheat": " You do not trust {n}.", "violent": " You are afraid of {n}."}
+
+
+def record_text(n, acts):
+    """What a person's whole record (oldest first) amounts to, in plain words: its last three runs of one kind
+    of act, then the stance village.attitude takes from it (a mixed record is said as caution)."""
+    runs = []
+    for k in acts:
+        if runs and runs[-1][0] == k:
+            runs[-1][1] += 1
+        else:
+            runs.append([k, 1])
+    said = [f"{DEED[k]} {TIMES.get(c, 'many times')}" for k, c in runs[-3:]]
+    lead = "" if len(runs) <= 3 else "after a long and mixed past, "
+    if len(said) == 1:
+        story = f" {n} has {said[0]}."
+    else:
+        story = f" {lead.capitalize()}{n} has {', then '.join(said[:-1])}, and lately {said[-1]}."
+    stance = attitude(acts)
+    feel = FEEL[stance].format(n=n)
+    if stance == "cheat" and runs[-1][0] != "cheat":
+        feel = f" You are wary of {n}."
+    return story + feel
+
+
 @dataclass
 class Step:
     text: str

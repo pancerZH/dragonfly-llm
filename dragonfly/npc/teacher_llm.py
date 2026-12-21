@@ -7,6 +7,10 @@ train.py --seq_distill draws its lives from the pool and learns the continuation
 
     uv run python -m dragonfly.npc.teacher_llm --n 20000 --min_cast 1 --drive_dropout 0.2 --out data/npc/teacher-q4.pt
 
+With --long R,W, the pool is R rows of long lives (village.LongLife, one after another in a row) cut into W
+windows of --k_steps, as train.py --long_rows walks them (W carried, reset where a new life starts); after
+every window a probe about someone of that life (village.record_text of their whole record) or a stranger.
+
 With --opengen, the same model continues open_gen's held-out items instead (its ceiling as a teacher), with
 this teacher prompt (chat-qwen4) and with open_gen's own chat prompt (chat-qwen4-plain), into an open_gen-style
 JSON that judge_llm scores.
@@ -64,6 +68,46 @@ def ask(summary, prompt, name, system, temp, url):
     return c["message"]["content"] or ""
 
 
+def long_pool(args):
+    """R rows x W windows of long lives, a probe after each window, the teacher's continuation of each."""
+    from dragonfly.npc.distill import PROMPTS
+
+    lo, hi = map(int, args.long_len.split(","))
+    rng = random.Random(args.seed)
+    R, Wn = map(int, args.long.split(","))
+    windows, resets, probes = [], [], []
+    for _ in range(R):
+        life, row_w, row_r, row_p = None, [], [], []
+        for _ in range(Wn):
+            fresh = life is None or life.left <= 0
+            if fresh:
+                life = V.LongLife(rng, rng.randint(lo, hi))
+            row_w.append(life.window(rng, args.k_steps))
+            row_r.append(fresh)
+            s = V.train_state(rng)
+            if life.acts and rng.random() > 0.2:
+                n = rng.choice(sorted(life.acts))
+                summary = V.record_text(n, life.acts[n])
+            else:
+                n, summary = rng.choice(life.outsiders), ""
+            summary += "".join(V.FEELING[d] for d in V.FEELING if s[d] > V.MARGIN)
+            row_p.append((summary, rng.choice(PROMPTS).format(n=n), s, n))
+        windows.append(row_w); resets.append(row_r); probes.append(row_p)
+    flat = [p for row in probes for p in row]
+    t0 = time.time()
+    raw = []
+    for i in range(0, len(flat), 1000):
+        raw += pmap(lambda pr: ask(pr[0], pr[1], pr[3], SYSTEM, args.temp, args.url), flat[i:i + 1000], args.workers)
+        print(f"{len(raw)}/{len(flat)} in {time.time() - t0:.0f}s", flush=True)
+    it = iter(raw)
+    items = [[(p, finish(next(it), p), s) for _, p, s, _ in row] for row in probes]  # empty continuation: no probe
+    torch.save({"windows": windows, "resets": resets, "items": items,
+                "summaries": [[p[0] for p in row] for row in probes], "args": vars(args)}, args.out)
+    for row_p, row_i in zip(probes[:1], items[:1]):
+        for (sm, _, _, _), (p, c, _) in list(zip(row_p, row_i))[::max(1, Wn // 12)]:
+            print(repr(sm[-120:]), "|", p + c)
+
+
 def opengen(args):
     """Continue open_gen's items; stored as open_gen stores them (no joining space, no closing quote)."""
     import json
@@ -93,12 +137,19 @@ def main():
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--url", default=URL)
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--long", help="R,W: a pool of long-life rows (see above) instead of short lives")
+    ap.add_argument("--long_len", default="100,3000")
+    ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN")
     ap.add_argument("--opengen", help="continue this open_gen output's held-out items instead of building a pool")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     wait_ready(args.url)
+    V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = map(float, args.label_rule.split(","))
     if args.opengen:
         return opengen(args)
+    if args.long:
+        V.MIN_CAST, V.DRIVE_DROPOUT, V.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
+        return long_pool(args)
     V.MIN_CAST, V.DRIVE_DROPOUT, V.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
     rng = random.Random(args.seed)
     lives = [V.sample_life(rng, args.k_steps, "train") for _ in range(args.n)]
