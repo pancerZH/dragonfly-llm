@@ -6,14 +6,14 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, ctx_rank=0, gate_rank=0):
+def tiny_agent(key_layer=-1, gate_rank=0):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
     torch.manual_seed(0)
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
-                              ctx_rank=ctx_rank, gate_rank=gate_rank), lm=lm,
+                              gate_rank=gate_rank), lm=lm,
                     dtype=torch.float32)
 
 
@@ -235,28 +235,6 @@ def test_contextual_key_is_trained_and_its_memory_is_read():
     with torch.no_grad():
         lg0, _, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
     assert not torch.allclose(lg.detach(), lg0)  # a written memory changes the decision
-
-
-def test_contextual_correction_starts_as_the_static_key_and_then_changes_write_and_read():
-    static, agent = tiny_agent(), tiny_agent(ctx_rank=4)
-    agent.load_state_dict(static.state_dict(), strict=False)
-    ids, mask, last, cand = batch()
-    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
-    _, W_ref, _ = static.step(ids, mask, last, cand, s, W0)
-    ref, _, _ = static.step(ids, mask, last, cand, s, W_ref)
-    _, W, _ = agent.step(ids, mask, last, cand, s, W0)
-    lg, _, _ = agent.step(ids, mask, last, cand, s, W)
-    assert torch.allclose(W, W_ref, atol=1e-5) and torch.allclose(lg, ref, atol=1e-5)
-    lg[:, 0].sum().backward()
-    assert agent.ctx_b.grad.abs().sum() > 0
-    with torch.no_grad():
-        agent.ctx_b.normal_(std=0.5)
-        _, W2, _ = agent.step(ids, mask, last, cand, s, W0)
-        lg2, _, _ = agent.step(ids, mask, last, cand, s, W, write=False)
-        empty, _, _ = agent.step(ids, mask, last, cand, s, W0, write=False)
-        base, _, _ = static.step(ids, mask, last, cand, s, W0, write=False)
-    assert not torch.allclose(W2, W) and not torch.allclose(lg2, lg.detach())
-    assert torch.equal(empty, base)  # an empty memory still leaves the LM alone
 
 
 def test_a_deed_told_by_trade_is_recorded_for_the_doer_only(monkeypatch):

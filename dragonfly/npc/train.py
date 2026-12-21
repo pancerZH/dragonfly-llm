@@ -144,8 +144,6 @@ def main():
     ap.add_argument("--key_dim", type=int, default=512)
     ap.add_argument("--gate_rank", type=int, default=0,
                     help="the finished sentence points at the token to write to: a bilinear gate term of this rank")
-    ap.add_argument("--ctx_rank", type=int, default=0,
-                    help="static key plus a contextual correction of this rank, zero at the start (model.py)")
     ap.add_argument("--ref_forms", default="0,0,0,0,0",
                     help="shares of village NAME_FORMS,SHARED_FIRST,PRONOUN_DEEDS,KIN_DEEDS,TRADE_DEEDS: people with a "
                          "full or long name, casts with a shared first name, deeds told with a pronoun, a relative's "
@@ -166,8 +164,7 @@ def main():
      world.TRADE_DEEDS) = shares + [0.0] * (5 - len(shares))
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
-                    key_layer=args.key_layer, key_dim=args.key_dim, ctx_rank=args.ctx_rank,
-                    gate_rank=args.gate_rank)
+                    key_layer=args.key_layer, key_dim=args.key_dim, gate_rank=args.gate_rank)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:
