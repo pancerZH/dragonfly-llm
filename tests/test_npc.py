@@ -6,14 +6,14 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, ctx_rank=0):
+def tiny_agent(key_layer=-1, ctx_rank=0, gate_rank=0):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
     torch.manual_seed(0)
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
-                              ctx_rank=ctx_rank), lm=lm,
+                              ctx_rank=ctx_rank, gate_rank=gate_rank), lm=lm,
                     dtype=torch.float32)
 
 
@@ -272,3 +272,23 @@ def test_a_deed_told_by_trade_is_recorded_for_the_doer_only(monkeypatch):
         assert f"Sam is the {act.split()[0]}" in intro and "Leo is the" in intro and "Sam" not in act
     assert acts == {"Sam": ["violent"] * 20}
     assert V.deed(rng, "train", "Sam", "kind", acts, (0.0, 0.0, 0.0), ["Sam"]).name == "Sam"  # alone: told plainly
+
+
+def test_only_the_pointer_gate_lets_the_end_of_a_sentence_choose_between_two_tokens():
+    static, agent = tiny_agent(), tiny_agent(gate_rank=4)
+    agent.load_state_dict(static.state_dict(), strict=False)
+    ids, mask, last, cand = batch()
+    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
+    _, W_ref, _ = static.step(ids, mask, last, cand, s, W0)
+    _, W, _ = agent.step(ids, mask, last, cand, s, W0)
+    assert torch.equal(W, W_ref)  # starts as the plain gate
+    h = torch.randn(1, 5, 32)
+    h = torch.cat([h, h])
+    h[1, 4] = torch.randn(32)  # same words, another ending
+    gap = lambda a: (lambda g: torch.logit(g[:, 0]) - torch.logit(g[:, 1]))(  # noqa: E731
+        a.write_head.write(h, torch.randn(2, 5, 32), torch.ones(2, 5), torch.tensor([4, 4]), a.init_W(2, "cpu"))[1])
+    with torch.no_grad():
+        agent.write_head.point_k.weight.normal_(std=0.5)
+        a, b = gap(static)
+        c, d = gap(agent)
+    assert torch.allclose(a, b, atol=1e-4) and not torch.allclose(c, d, atol=1e-2)

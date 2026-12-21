@@ -142,6 +142,8 @@ def main():
     ap.add_argument("--key_layer", type=int, default=-1,
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
+    ap.add_argument("--gate_rank", type=int, default=0,
+                    help="the finished sentence points at the token to write to: a bilinear gate term of this rank")
     ap.add_argument("--ctx_rank", type=int, default=0,
                     help="static key plus a contextual correction of this rank, zero at the start (model.py)")
     ap.add_argument("--ref_forms", default="0,0,0,0,0",
@@ -164,7 +166,8 @@ def main():
      world.TRADE_DEEDS) = shares + [0.0] * (5 - len(shares))
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
-                    key_layer=args.key_layer, key_dim=args.key_dim, ctx_rank=args.ctx_rank)
+                    key_layer=args.key_layer, key_dim=args.key_dim, ctx_rank=args.ctx_rank,
+                    gate_rank=args.gate_rank)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:

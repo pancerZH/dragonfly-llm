@@ -8,6 +8,9 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
         `v = v_raw(h_last) / sqrt(1 + ||v_raw||^2)`
         `g_raw_j = sigmoid(gate_tok(h_j) + gate_sent(h_last))`,  `g = g_raw / max(1, sum_j g_raw)`
         `W_{t+1} = W_t + sum_j g_j u_j (v - u_j^T W_t)^T`
+    That gate adds a term per token and a term per sentence, so which of two names gets more is settled before
+    the deed is read ("Sam is the smith, Leo the baker. The baker hit you."). With `gate_rank > 0` the finished
+    sentence can point at the token to write to: `+ q(h_last) . k(h_j) / rank`, `k = 0` at the start.
   - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
     huge outlier activations):  `h <- h + sum_m c_m(s) ((rms(h) @ R_m) @ L_m^T)`, `c(s_0) = 0`.
   - optionally (`style_layer >= 0`) a second read of the same `W` for the way the NPC talks, added after
@@ -43,12 +46,14 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    gate_rank: int = 0  # > 0: the write gate gets a pointer term of this rank
     ctx_rank: int = 0  # > 0: static key plus a contextual correction of this rank (not with key_layer)
 
 
 class CausalWriteHead(nn.Module):
-    def __init__(self, d_model: int, concept_dim: int):
+    def __init__(self, d_model: int, concept_dim: int, gate_rank: int = 0):
         super().__init__()
+        self.gate_rank = gate_rank
         self.d_model = d_model
         self.v_proj = nn.Linear(d_model, concept_dim)
         self.value_dropout = 0.0  # training-time regulariser only: identity in eval mode
@@ -58,6 +63,12 @@ class CausalWriteHead(nn.Module):
             nn.init.normal_(lin.weight, std=0.02)
         nn.init.zeros_(self.v_proj.bias)
         nn.init.constant_(self.gate_tok.bias, -1.5)
+        if gate_rank > 0:
+            self.point_q = nn.Linear(d_model, gate_rank)
+            self.point_k = nn.Linear(d_model, gate_rank, bias=False)
+            nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
+            nn.init.zeros_(self.point_q.bias)
+            nn.init.zeros_(self.point_k.weight)
 
     def write(self, h, u, mask, last_idx, W):
         """u: the per-token keys (B, T, d_key), unit norm."""
@@ -65,7 +76,10 @@ class CausalWriteHead(nn.Module):
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
         v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
         v = (v_raw * torch.rsqrt(1.0 + (v_raw * v_raw).sum(-1, keepdim=True)))[:, None, :]
-        g_raw = torch.sigmoid(self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]) * mask[..., None]
+        logit = self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]
+        if self.gate_rank > 0:
+            logit = logit + torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last))[..., None] / self.gate_rank
+        g_raw = torch.sigmoid(logit) * mask[..., None]
         g = g_raw / g_raw.sum(dim=1, keepdim=True).clamp_min(1.0)
         err = v - torch.bmm(u, W)
         dW = torch.bmm(u.transpose(1, 2), g * err)
@@ -140,7 +154,7 @@ class NPCAgent(nn.Module):
         d = getattr(self.lm.config, "text_config", self.lm.config).hidden_size
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
-        self.write_head = CausalWriteHead(d, cfg.concept_dim)
+        self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank)
         self.state_matrix = NormedStateMatrix(
             d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
         )
