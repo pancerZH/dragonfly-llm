@@ -5,7 +5,7 @@
 import { Rng } from "../../engine/rng.js";
 import { BUILDINGS, H, SPOTS, STALLS, W, around, placeAt, reachable, stepTo } from "./map.js";
 import { stanceOf } from "./rule.js";
-import { DEEDS, DISTRACT, FOODS, INN, KINDS, MEET, NEUTRAL, OPTIONS, PLACE, TOLD, TRADE, fill } from "./text.js";
+import { ASKS, DEEDS, DISTRACT, FOODS, INN, KINDS, MEET, NEUTRAL, OPTIONS, PLACE, TOLD, TRADE, fill } from "./text.js";
 
 export const DAY = 180; // ticks from 6:00 to midnight; the night is skipped
 const MARKET = [10, 52], EVENING = 112, BEDTIME = 160;
@@ -26,6 +26,10 @@ export const PEOPLE = [
   { id: "Lena", trade: "敲钟人", home: "church", temper: "plain" },
   { id: "Otto", trade: "酒馆老板", home: "tavern", temper: "plain" },
 ];
+
+// The visitor: you, by name. Not a villager; they remember you and talk about you like anyone else.
+export const GUEST = "Leo";
+const zhName = (id) => (id === GUEST ? "你" : id);
 
 // Chance that a meeting makes someone of this temper do something to the other, before the stances count.
 export const TEMPER = {
@@ -57,10 +61,11 @@ export class World {
     this.people = PEOPLE.map((p) => ({ ...p }));
     this.by = Object.fromEntries(this.people.map((p) => [p.id, p]));
     this.pairs = this.people.flatMap((v) => this.people.filter((p) => p !== v).map((p) => [v.id, p.id]));
+    this.all = [...this.pairs, ...this.people.map((v) => [v.id, GUEST])]; // `pairs` and what they make of you
     this.acts = {}; // viewer -> person -> what the viewer lived, saw or heard of them: the rule's side of the table
     this.now = {}; // viewer -> person -> the brain's latest reading
     this.history = {}; // viewer -> person -> readings that changed, each with the event behind it
-    for (const [v, p] of this.pairs) {
+    for (const [v, p] of this.all) {
       (this.acts[v] ??= {})[p] = [];
       (this.now[v] ??= {})[p] = null;
       (this.history[v] ??= {})[p] = [];
@@ -78,7 +83,7 @@ export class World {
       Object.assign(p, { hunger: 0, fatigue: 0, fear: REST_FEAR, inn: false, nextMeet: 0 });
       this.wake(p);
     }
-    await this.read(this.pairs);
+    await this.read(this.all);
   }
 
   get day() { return Math.floor(this.t / DAY); }
@@ -109,7 +114,7 @@ export class World {
     }
     this.background();
     await this.deliver();
-    if (this.t % READ_EVERY === 0) await this.read(this.pairs);
+    if (this.t % READ_EVERY === 0) await this.read(this.all);
   }
 
   drives(id) {
@@ -260,7 +265,7 @@ export class World {
   deed(from, to, kind, at = placeAt(to.x, to.y)) {
     const d = this.rng.pick(DEEDS[kind].filter((x) => !x.at || x.at === at)), place = PLACE[at];
     const v = { n: from.id, m: to.id };
-    const ev = this.emit("deed", { who: [from.id, to.id], kind, zh: `${place?.zh ?? ""}${from.id} ${fill(d.zh, v)}` });
+    const ev = this.emit("deed", { who: [from.id, to.id], kind, zh: `${place?.zh ?? ""}${zhName(from.id)} ${fill(d.zh, v)}` });
     this.live(to, ` ${place?.en ?? ""}${from.id} ${d.en}.`, ev.zh, ev, from.id, kind);
     if (kind === "violent") to.fear = clamp(to.fear + 1.2);
     to.hunger = clamp(to.hunger + (FEED[kind] ?? 0));
@@ -278,15 +283,61 @@ export class World {
   gossip(from, to) {
     if (!this.brain.info.caps.hearsay || this.rng.next() > (placeAt(to.x, to.y) === "tavern" ? 0.9 : 0.5)) return;
     const w = { trust: 1, wary: 2, fear: 3 };
-    const topics = this.people.filter((p) => p !== from && p !== to && w[this.now[from.id][p.id].state]
+    const topics = [...this.people, { id: GUEST }].filter((p) => p !== from && p !== to && w[this.now[from.id][p.id].state]
       && this.t - (this.toldOf.get(`${from.id}|${to.id}|${p.id}`) ?? -1e9) > 3 * DAY);
     if (!topics.length) return;
     let r = this.rng.next() * topics.reduce((s, p) => s + w[this.now[from.id][p.id].state], 0);
     const p = topics.find((q) => (r -= w[this.now[from.id][q.id].state]) < 0) ?? topics[0];
-    const kind = { trust: "kind", wary: "cheat", fear: "violent" }[this.now[from.id][p.id].state], v = { n: p.id, t: from.id };
+    const kind = { trust: "kind", wary: "cheat", fear: "violent" }[this.now[from.id][p.id].state];
     this.toldOf.set(`${from.id}|${to.id}|${p.id}`, this.t);
-    const ev = this.emit("told", { who: [from.id, to.id], about: p.id, kind, zh: `${fill(TOLD[kind].zh, v)}` });
-    this.live(to, " " + fill(TOLD[kind].en, v), ev.zh, ev, p.id, "~" + kind);
+    this.tell(from.id, to, p.id, kind);
+  }
+
+  tell(from, to, about, kind) {
+    const ev = this.emit("told", { who: [from, to.id], about, kind, zh: fill(TOLD[kind].zh, { n: zhName(about), t: zhName(from) }) });
+    this.live(to, " " + fill(TOLD[kind].en, { n: about, t: from }), ev.zh, ev, about, "~" + kind);
+    return ev;
+  }
+
+  // -- your hand in it, between two ticks ---------------------------------------------------------------------
+  async guestDeed(id, kind) {
+    const d = this.deed({ id: GUEST }, this.by[id], kind);
+    await this.deliver();
+    return d;
+  }
+
+  async guestTells(id, about, kind) {
+    this.tell(GUEST, this.by[id], about, kind);
+    await this.deliver();
+  }
+
+  async guestAsks(id, what) { // "meet", or one of ASKS
+    const to = this.by[id], ask = ASKS[what], text = " " + fill(ask ? ask.en : MEET.comes[0], { n: GUEST }), options = ask ? ask.options : OPTIONS.meet;
+    const [p] = await this.brain.choose([{ npc: id, text, options, drives: this.drives(id), mark: { about: GUEST } }]);
+    const best = p.indexOf(Math.max(...p)), r = { choice: options[best], p: p[best], state: this.now[id][GUEST].state };
+    const zh = ask ? `${id} ${ask.zh[best]}` : `${id} 看见你，${{ " greet": "打了招呼", " avoid": "躲开了", " flee": "吓跑了" }[r.choice]}`;
+    this.emit("asked", { who: [id, GUEST], what, answers: [r], text, zh });
+    if (r.choice === " flee") to.fear = clamp(to.fear + 0.4);
+  }
+
+  async forget(id, person = null) {
+    await this.brain.forget(id, person);
+    const lost = this.all.filter(([v, p]) => v === id && (person === null || p === person));
+    for (const [, p] of lost) this.acts[id][p] = [];
+    await this.changed(lost, person === null ? `${id} 把所有人都忘了` : `${id} 忘了 ${zhName(person)}`, [id, person]);
+  }
+
+  async swap(a, b) {
+    await this.brain.swap(a, b);
+    const [x, y] = [this.acts[a], this.acts[b]], of = (acts, self) => Object.fromEntries([...this.people.map((p) => p.id), GUEST].filter((p) => p !== self).map((p) => [p, acts[p] ?? []]));
+    this.acts[a] = of(y, a); // what b kept of a is now a's picture of itself, which nobody asks for
+    this.acts[b] = of(x, b);
+    await this.changed(this.all.filter(([v]) => v === a || v === b), `${a} 和 ${b} 互换了记忆`, [a, b]);
+  }
+
+  async changed(pairs, zh, who) {
+    const ev = this.emit("memory", { who, zh });
+    await this.read(pairs, pairs.map(() => ev.id));
   }
 
   offers(asked) {

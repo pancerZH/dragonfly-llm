@@ -44,6 +44,14 @@ class NPCPool:
     def remove(self, npc):
         del self.W[npc], self.drives[npc]
 
+    def forget(self, npc, person=None):
+        """Empty this NPC's memory, or only what it keeps under one person's name."""
+        if person is None:
+            self.W[npc] = torch.zeros_like(self.W[npc])
+        else:
+            u = self.agent.key(torch.tensor(self.tok(" " + person, add_special_tokens=False)["input_ids"], device=self.dev))
+            self.W[npc] = self.W[npc] - torch.linalg.pinv(u) @ (u @ self.W[npc])
+
     def set_drives(self, npc, **levels):
         names = DRIVES[: self.agent.cfg.state_dim]
         for k, v in levels.items():

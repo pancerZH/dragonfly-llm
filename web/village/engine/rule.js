@@ -22,4 +22,15 @@ export function attitude(acts) {
   return "cheat";
 }
 
+// What the store keeps for these acts (dragonfly/npc/store.py): own kind / cheat / violent, then heard or seen.
+export function keptOf(acts) {
+  const r = [0, 0, 0, 0, 0, 0], kinds = ["kind", "cheat", "violent"];
+  for (const act of acts ?? []) {
+    const second = act[0] in SECONDHAND, i = kinds.indexOf(second ? act.slice(1) : act);
+    for (let j = second ? 3 : 0; j < 6; j++) r[j] *= DECAY;
+    r[second ? 3 + i : i] += act[0] === "~" ? SECONDHAND["~"] / SECONDHAND["^"] : 1;
+  }
+  return r;
+}
+
 export const stanceOf = (acts) => OF_KIND[attitude(acts)] ?? "stranger";

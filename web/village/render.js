@@ -68,7 +68,7 @@ export class Renderer {
       const o = (now / 90 + ph) % 32;
       if (o < 16) { s.fillStyle = "rgba(190,226,240,.55)"; s.fillRect(x + ((ph * 7) % 10) + 1, y + Math.floor(o), 4, 1); }
     }
-    const a = Math.min(1, (now - this.start) / this.ms), sprites = [];
+    const a = Math.max(0, Math.min(1, (now - this.start) / this.ms)), sprites = []; // a frame can carry a time before `start`
     for (const [id, v] of Object.entries(this.vis)) {
       v.x = lerp(v.fx, v.tx, a); v.y = lerp(v.fy, v.ty, a);
       if (v.inside) continue;

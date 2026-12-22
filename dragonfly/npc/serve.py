@@ -8,7 +8,9 @@ Serves web/ and answers POST /api/<call> with JSON, one call at a time (web/vill
     reset   {npcs}                               empty memories for these villagers
     observe {items: [{npc, text, drives}]}       each lives one sentence; an npc comes at most once per call
     choose  {items: [{npc, text, options, drives}]} -> [[probability per option]]
-    stances {pairs: [[npc, person]]}             -> [{state, calm, afraid}]  (stance.py)
+    stances {pairs: [[npc, person]]}             -> [{state, calm, afraid, kept}]  (stance.py; kept: the six numbers)
+    forget  {npc, person?}                       one person, or everyone
+    swap    {a, b}                               these two exchange their memories
 
 `--caps` says which second-hand sentences the villagers hear and see (hearsay, witness); the world holds back the rest.
 """
@@ -23,7 +25,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from dragonfly.npc.runtime import DRIVES
-from dragonfly.npc.stance import read_stances
+from dragonfly.npc.stance import impressions, read_stances
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 CAPS = ("hearsay", "witness")
@@ -35,7 +37,7 @@ class Brain:
         self.lock = threading.Lock()  # one GPU, one shared model
 
     def call(self, name, body):
-        if name not in ("info", "reset", "observe", "choose", "stances"):
+        if name not in ("info", "reset", "observe", "choose", "stances", "forget", "swap"):
             raise ValueError(f"no such call: {name}")
         with self.lock:
             return getattr(self, name)(**body)
@@ -65,7 +67,15 @@ class Brain:
         return [[got[i["npc"]][o] for o in i["options"]] for i in items]
 
     def stances(self, pairs):
-        return read_stances(self.pool, [tuple(p) for p in pairs])
+        pairs = [tuple(p) for p in pairs]
+        return [s | {"kept": k} for s, k in zip(read_stances(self.pool, pairs), impressions(self.pool, pairs))]
+
+    def forget(self, npc, person=None):
+        self.pool.forget(npc, person)
+
+    def swap(self, a, b):
+        W = self.pool.W
+        W[a], W[b] = W[b], W[a]
 
 
 class Handler(SimpleHTTPRequestHandler):

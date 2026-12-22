@@ -34,6 +34,7 @@ export const ICONS = {
   told: [".wwwwwww.", "wwwwwwwww", "w.w.w.w.w", "wwwwwwwww", ".wwwwwww.", "..ww.....", ".ww......", ".w.......", "........."],
   trade: ["...www...", "..w...w..", ".wwwwwww.", "wwwwwwwww", "ww.www.ww", "wwwwwwwww", "ww.www.ww", ".wwwwwww.", "........."],
   inn: [".........", "w........", "w........", "w.ww.....", "wwwwwwwww", "wwwwwwwww", "w.......w", "w.......w", "........."],
+  memory: ["..wwwww..", ".w.....w.", "w..www..w", "w.w...w.w", "w.w.w.w.w", "w.w..w..w", "w..w.....", ".w.....w.", "..wwwww.."],
   meet: ["..w...w..", ".www.www.", "..w...w..", ".www.www.", "wwwwwwwww", "wwwwwwwww", ".www.www.", ".w.w.w.w.", ".w.w.w.w."],
 };
 const iconCache = {};

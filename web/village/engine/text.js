@@ -75,6 +75,13 @@ export const INN = ["The innkeeper offers you a bed for the night. You"];
 export const OPTIONS = { meet: [" greet", " avoid", " flee"], buy: [" buy", " decline"], inn: [" rent", " leave"] };
 export const FOODS = { bread: "面包", fish: "鱼", eggs: "鸡蛋", apples: "苹果" };
 
+// What the visitor (you) can ask of a villager. None of these situations or options was ever trained on.
+export const ASKS = {
+  horse: { en: "{n} wants to borrow your horse. You", options: [" agree", " refuse"], button: "借马", zh: ["把马借给了你", "不肯把马借给你"] },
+  favor: { en: "{n} asks you for a favor. You", options: [" agree", " refuse"], button: "请他帮忙", zh: ["答应帮你的忙", "不肯帮你的忙"] },
+  door: { en: "{n} knocks on your door at night. You", options: [" open", " hide"], button: "夜里敲门", zh: ["给你开了门", "躲着不开门"] },
+};
+
 export const NEUTRAL = [
   { en: "{n} walks past.", zh: "{n} 从旁边走过" }, { en: "{n} sneezes.", zh: "{n} 打了个喷嚏" },
   { en: "{n} counts some coins.", zh: "{n} 在数铜板" }, { en: "{n} looks at the sky.", zh: "{n} 抬头看天" },
@@ -95,7 +102,7 @@ export const LINES = {
   buy: ["来一份！", "真香"], "decline:trust": ["今天不饿"], "decline:stranger": ["不用了"], "decline:wary": ["不买你的"],
   "decline:fear": ["不、不要"], rent: ["今晚住这儿"], leave: ["我回家睡"],
   "do:kind": ["给你的", "别客气"], "do:cheat": ["嘿嘿……"], "do:violent": ["滚开！", "看什么看！"],
-  told: ["你听说了吗？", "我跟你说……"],
+  told: ["你听说了吗？", "我跟你说……"], agree: ["行啊", "没问题"], refuse: ["不行！", "想都别想"], open: ["请进"], hide: ["（不出声）"],
 };
 
 export const fill = (s, v) => s.replace(/\{(\w)\}/g, (_, k) => v[k]);
