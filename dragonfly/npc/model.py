@@ -13,6 +13,8 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
     sentence points at the token to write to, and the tokens compete for the one unit of writing:
         `g = g_raw e^p / max(1, sum_j g_raw_j e^p_j)`,  `p_j = q(h_last) . k(h_j) / rank`,  `k = 0` at the start.
     (Inside the sigmoid `p` would not learn: with two names both gates sit near 1, where it has no gradient.)
+    With `value_pool` the value also reads the whole sentence, `v_raw += V2 sum_j softmax(a . h_j) h_j`, `V2 = 0` at
+    the start: in wording the templates never used, the last token alone misses part of what was done.
   - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
     huge outlier activations):  `h <- h + sum_m c_m(s) ((rms(h) @ R_m) @ L_m^T)`, `c(s_0) = 0`.
   - optionally (`style_layer >= 0`) a second read of the same `W` for the way the NPC talks, added after
@@ -43,13 +45,14 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    value_pool: bool = False  # the written value also reads an attention pool over the sentence
     gate_rank: int = 0  # > 0: the write gate gets a pointer term of this rank
 
 
 class CausalWriteHead(nn.Module):
-    def __init__(self, d_model: int, concept_dim: int, gate_rank: int = 0):
+    def __init__(self, d_model: int, concept_dim: int, gate_rank: int = 0, value_pool: bool = False):
         super().__init__()
-        self.gate_rank = gate_rank
+        self.gate_rank, self.value_pool = gate_rank, value_pool
         self.d_model = d_model
         self.v_proj = nn.Linear(d_model, concept_dim)
         self.value_dropout = 0.0  # training-time regulariser only: identity in eval mode
@@ -65,12 +68,21 @@ class CausalWriteHead(nn.Module):
             nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
             nn.init.zeros_(self.point_q.bias)
             nn.init.zeros_(self.point_k.weight)
+        if value_pool:
+            self.pool_a = nn.Linear(d_model, 1, bias=False)
+            self.pool_v = nn.Linear(d_model, concept_dim, bias=False)
+            nn.init.zeros_(self.pool_a.weight)
+            nn.init.zeros_(self.pool_v.weight)
 
     def write(self, h, u, mask, last_idx, W):
         """u: the per-token keys (B, T, d_key), unit norm."""
         hf = F.rms_norm(h.float(), (self.d_model,))
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
         v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
+        if self.value_pool:  # the first token (BOS) carries outlier activations and no words: left out
+            words = mask.bool() & (torch.arange(mask.size(1), device=mask.device) > 0)
+            att = self.pool_a(hf).squeeze(-1).masked_fill(~words, -1e4).softmax(dim=1)
+            v_raw = v_raw + self.pool_v(torch.einsum("bt,btd->bd", att, hf))
         v = (v_raw * torch.rsqrt(1.0 + (v_raw * v_raw).sum(-1, keepdim=True)))[:, None, :]
         g_raw = torch.sigmoid(self.gate_tok(hf) + self.gate_sent(h_last)[:, None, :]) * mask[..., None]
         g = g_raw
@@ -151,7 +163,7 @@ class NPCAgent(nn.Module):
         d = getattr(self.lm.config, "text_config", self.lm.config).hidden_size
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
-        self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank)
+        self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.value_pool)
         self.state_matrix = NormedStateMatrix(
             d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
         )

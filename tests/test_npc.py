@@ -6,14 +6,14 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
     torch.manual_seed(0)
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
-                              gate_rank=gate_rank), lm=lm,
+                              gate_rank=gate_rank, value_pool=value_pool), lm=lm,
                     dtype=torch.float32)
 
 
@@ -296,3 +296,25 @@ def test_reworded_deeds_take_the_new_name(monkeypatch, tmp_path):
     acts = {}
     st = V.deed(random.Random(0), "train", "Ann Hill", "cheat", acts, (0.0, 0.0, 0.0))
     assert st.text == " Ann Hill's cheat deed, by Ann Hill {sic}." and acts == {"Ann Hill": ["cheat"]}
+
+
+def test_the_pooled_value_starts_as_the_last_token_value_and_ignores_padding():
+    static, agent = tiny_agent(), tiny_agent(value_pool=True)
+    agent.load_state_dict(static.state_dict(), strict=False)
+    ids, mask, last, cand = batch()  # row 0 is padded from position 4
+    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
+    _, W_ref, _ = static.step(ids, mask, last, cand, s, W0)
+    _, W, _ = agent.step(ids, mask, last, cand, s, W0)
+    assert torch.equal(W, W_ref)
+    W.sum().backward()
+    assert agent.write_head.pool_v.weight.grad.abs().sum() > 0
+    with torch.no_grad():
+        agent.write_head.pool_v.weight.normal_(std=0.5)
+        agent.write_head.pool_a.weight.normal_(std=0.5)
+        h, u = torch.randn(3, 6, 32), torch.randn(3, 6, 32)
+        W1, _ = agent.write_head.write(h, u, mask.float(), last, W0)
+        h[0, 4:] = 7.0
+        W2, _ = agent.write_head.write(h, u, mask.float(), last, W0)
+        h[1, 2] = 7.0
+        W3, _ = agent.write_head.write(h, u, mask.float(), last, W0)
+    assert torch.allclose(W1, W2) and not torch.allclose(W2[1], W3[1])
