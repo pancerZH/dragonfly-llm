@@ -85,3 +85,19 @@ def test_opposite_drives_differ_by_an_exactly_linear_term():
     s = torch.randn(6, 3)
     linear = m.phi[2].weight @ m.phi[0].weight
     assert torch.allclose(m.coeffs(s) - m.coeffs(-s), s @ linear.T, atol=1e-5)
+
+
+@torch.no_grad()
+def test_blind_writes_are_affine_in_the_memory_through_the_whole_model():
+    from test_npc import batch, tiny_agent
+
+    ids, mask, last, cand = batch()
+    for blind in (True, False):
+        agent = tiny_agent(gate_rank=4, erase_gate=True, write_blind=blind)
+        for p in (agent.v_concept, agent.write_head.erase.weight, agent.write_head.point_k.weight):
+            torch.nn.init.normal_(p)
+        P, Q = torch.randn(2, 3, 32, 4)
+        after = lambda W, s=0.0: agent.step(ids, mask, last, cand, torch.full((3, 3), s), W)[1]
+        gap = (after(P + Q) - after(P) - after(Q) + after(0 * P)).abs().max()
+        assert (gap < 1e-4) == blind
+        assert torch.equal(after(P), after(P, 1.0))  # the drives never enter a write
