@@ -6,6 +6,8 @@ No training. Each test lives through a few events, a distraction, then a meeting
     multi-token / full names, two people sharing a first name, a deed told with a pronoun,
     a reputation told as a trait statement, and a deed by someone's relative (then meet that person calm:
     a stranger, so greet; anything else means the deed stuck to the wrong name).
+    With `--bank`: bank.py's test deeds, and hearsay (about 1 or 3 people, told by a villager and then meeting the
+    one talked about or the teller, and a rumour that contradicts what the person did to you before).
 
     uv run --group llm python -m dragonfly.npc.static_key --ckpt ckpt/npc-v1p-L10-lfm3-17b-s1.pt --out runs/npc/statickey-....json
 """
@@ -93,6 +95,31 @@ TESTS = {
 }
 
 
+def hearsay(r, form):
+    (n, m, o), (k, kb, kc) = r.sample(V.TEST_NAMES, 3), kinds(r, 3)
+    if form in ("1", "3"):
+        evs = [V.heard(r, SP, a, b) for a, b in [(n, k), (m, kb), (o, kc)][:int(form)]]
+    elif form == "contradicts":  # pairs on which the stance rules agree: what was done to you stands
+        k, told = r.choice((("kind", "cheat"), ("violent", "kind"), ("cheat", "kind")))
+        evs = [V.ev(r, SP, n, k), V.heard(r, SP, n, told)]
+    else:
+        evs = [V.heard(r, SP, n, k, teller=m)]
+    if form == "teller":  # a stranger, calm: greet
+        return evs + [V.distract(r, SP), V.meet(r, SP, m, None, (r.uniform(-1, 1), r.uniform(-1, 1), -1.0))]
+    return evs + [V.distract(r, SP), V.meet(r, SP, n, k, rs(r))]
+
+
+BANK_TESTS = {
+    "new deeds 1 person": lambda r: (lambda n, k: [V.ev(r, "bank", n, k), V.distract(r, SP), V.meet(r, SP, n, k, rs(r))])(
+        r.choice(V.TEST_NAMES), r.choice(V.KINDS)),
+    "hearsay 1 person": lambda r: hearsay(r, "1"),
+    "hearsay 3 people": lambda r: hearsay(r, "3"),
+    "hearsay told by m, meet n": lambda r: hearsay(r, "subject"),
+    "hearsay told by m, meet m": lambda r: hearsay(r, "teller"),
+    "deed, then a rumour against": lambda r: hearsay(r, "contradicts"),
+}
+
+
 def relation(agent, enc, n_lives):
     """A deed by n's relative, then meet n calm: n is a stranger, so the right answer is greet."""
     rng = random.Random(23)
@@ -114,12 +141,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--n", type=int, default=240, help="lives per test")
+    ap.add_argument("--bank", help="bank.py's file: adds the tests on its deeds and hearsay")
     ap.add_argument("--out")
     args = ap.parse_args()
     agent, _ = NPCAgent.load(args.ckpt)
     enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    if args.bank:
+        V.load_bank(args.bank)
     res = {}
-    for name, make in TESTS.items():
+    for name, make in (TESTS | (BANK_TESTS if args.bank else {})).items():
         rng = random.Random(17)
         s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
         res[name] = s

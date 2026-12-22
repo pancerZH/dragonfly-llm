@@ -46,6 +46,16 @@ def make(args):
         # a longer answer is the model talking about the task
         if re.search(rf"\b{it['name']}\b", p) and p.strip() != it["text"].strip() and len(p) < 160:
             out.append(it | {"para": " " + p})
+    if args.split != "train":  # a test sentence must still read as the same deed (about 3% do not)
+        from dragonfly.npc.bank import JUDGE
+        from dragonfly.npc.llm_api import choose
+
+        def reads(it):
+            lp, _ = choose([{"role": "system", "content": JUDGE["deed"].replace("Sam", it["name"])},
+                            {"role": "user", "content": it["para"].strip()}], list(V.KINDS))
+            return max(lp, key=lp.get) == it["kind"]
+
+        out = [it for it, ok in zip(out, pmap(reads, out)) if ok]
     json.dump(out, open(args.make, "w"), indent=1)
     print(f"kept {len(out)}/{len(items)}")
     for it in out[:8]:
