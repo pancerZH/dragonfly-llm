@@ -100,10 +100,12 @@ files pinned in `web/pages-model.json` from GitHub Releases, checks their SHA-25
 
 `dragonfly/npc` puts the same idea on a frozen pretrained model (LFM3-1.7B-Base): a village NPC that remembers what people did to it, or what it heard and saw of them, and has drives (hunger, fatigue, fear). The game asks it to pick from options the game supplies. All NPCs share one base; each is only 256 KB of memory and three numbers, and 64 of them decide at once in about 30 ms on a 16 GB desktop GPU.
 
+The trained heads of one seed (1.8 MB) are in the release [npc-m1](../../releases/tag/npc-m1); the base model downloads itself from Hugging Face on first use. The heads are under the LFM Open License v1.0 like the base, not under this repository's licence.
+
 ```python
 from dragonfly.npc.runtime import NPCPool
 
-pool = NPCPool.load("ckpt/npc-....pt")
+pool = NPCPool.load("ckpt/npc-m1.pt")
 pool.add("mira")
 pool.observe({"mira": "Sam stole your purse at the market."})        # one sentence, any number of NPCs at once
 pool.set_drives("mira", hunger=0.8)
@@ -148,7 +150,7 @@ python3 scripts/npc_table.py m1-s1
 **The village.** Twelve villagers in the browser; the model runs behind the page and remembers and decides for them.
 
 ```bash
-uv run --group llm python -m dragonfly.npc.serve --ckpt ckpt/npc-m1-s1.pt     # then open http://localhost:8010/village/
+uv run --group llm python -m dragonfly.npc.serve --ckpt ckpt/npc-m1.pt        # then open http://localhost:8010/village/
 node web/village/tools/soak.mjs --url http://localhost:8010/api --seeds 1     # 160 days without the page
 node web/village/tools/record.mjs --url http://localhost:8010/api             # a recording the page plays without a model
 ```

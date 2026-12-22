@@ -282,7 +282,7 @@ class NPCAgent(nn.Module):
 
     @classmethod
     def load(cls, path, device="cuda"):
-        blob = torch.load(path, map_location="cpu", weights_only=False)
+        blob = torch.load(path, map_location="cpu", weights_only=True)  # these files get shared: load data, never code
         if "write_head.source.weight" not in blob["heads"]:
             raise ValueError(f"{path} learned how its memory changes: load it with the code at the git tag npc-learned-store")
         known = {f.name for f in fields(NPCConfig)}  # the first exact-store models saved settings that are gone since
