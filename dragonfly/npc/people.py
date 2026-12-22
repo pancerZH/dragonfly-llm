@@ -1,16 +1,16 @@
-"""Limits of the static key: the memory is keyed by the name's input embeddings, so what does it miss?
+"""Who did what: does an NPC file each sentence under the right person, with the right weight?
 
-No training. Each test lives through a few events, a distraction, then a meeting with one of the people
-(random drives unless noted) and scores the meeting against that person's type:
+No training. Each test lives through a few sentences and small talk, then meets one of the people (random drives unless
+noted) and scores the reaction against the stance their record should leave:
 
-    multi-token / full names, two people sharing a first name, a deed told with a pronoun,
-    a reputation told as a trait statement, and a deed by someone's relative (then meet that person calm:
-    a stranger, so greet; anything else means the deed stuck to the wrong name).
-    With `--bank`: bank.py's test deeds, and hearsay (about 1 or 3 people, told by a villager and then meeting the
-    one talked about or the teller, and a rumour that contradicts what the person did to you before); if the file has
-    them, deeds you see one villager do to another, in both word orders, then meeting the doer or the other one.
+    names            one or three people, multi-token and full names, two people sharing a first name
+    references       a deed told with a pronoun, by trade with two people introduced, or done by someone's relative
+    reputations      "everyone says ...", hand-written here and never used for training
+    people who turn  what is left of the past under the weighted stance rule
+    with --bank      bank.py's test sentences: new deeds, hearsay (also told by a villager, or against what the person did
+                     to you), deeds you see one villager do to another in both word orders, and idle talk
 
-    uv run --group llm python -m dragonfly.npc.static_key --ckpt ckpt/npc-v1p-L10-lfm3-17b-s1.pt --out runs/npc/statickey-....json
+    uv run --group llm python -m dragonfly.npc.people --ckpt ckpt/npc-....pt --bank data/npc/bank.json --out runs/npc/....json
 """
 
 from __future__ import annotations

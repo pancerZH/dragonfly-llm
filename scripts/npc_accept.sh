@@ -4,7 +4,7 @@ set -e
 C=ckpt/npc-$1.pt; O=runs/npc/accept-$1; P="uv run --group llm python -m dragonfly.npc"; mkdir -p $O
 run() { local out=$1; shift; "$@" --ckpt $C --out $O/$out.json > $O/$out.log 2>&1; }
 run village   $P.eval_village --seed 102                                                  # one-shot memory, drives, identity
-run people    $P.static_key --bank data/npc/bank.json                                     # who did it, hearsay, witnessed deeds
+run people    $P.people --bank data/npc/bank.json                                     # who did it, hearsay, witnessed deeds
 run reworded  $P.paraphrase --events runs/npc/paraphrase-events-clean.json                # hand-written deeds, reworded
 run reworded2 $P.paraphrase --events runs/npc/paraphrase-bank.json                        # 597 unseen deeds, reworded
 W="--memory_only --label_rule 0.5,2,0.5"

@@ -239,11 +239,11 @@ def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
     return Step(text, "event", s, name=n, tag=kind, record=kind)
 
 
-# Other ways to name a person or tell a deed (static_key.py holds the held-out ones), as shares, all off by default:
+# Other ways to name a person or tell a deed (people.py holds the held-out ones), as shares, all off by default:
 # people with a full or a long (multi-token) name, casts where two share a first name, deeds told with a pronoun
 # ("n came by. Then she ..."), deeds done by n's relative (n gets nothing), and deeds told by trade with two people
 # introduced ("n is the baker and o is the smith. The baker ...": o gets nothing). In the last one no name token can
-# know who acted (a causal LM sees the deed later), so a static key has to file it under both or neither.
+# know who acted (a causal LM sees the deed later): only the finished sentence can point at the right one.
 NAME_FORMS = SHARED_FIRST = PRONOUN_DEEDS = KIN_DEEDS = TRADE_DEEDS = 0.0
 JOBS = {"train": ["baker", "miller", "weaver", "hunter", "tailor", "farmer", "mason", "butcher"],
         "test": ["blacksmith", "fisherman", "potter", "carpenter", "shepherd", "brewer"]}

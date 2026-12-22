@@ -85,10 +85,9 @@ def probe_at(rng, i, t, last, kinds_seen, mentioned, k_known, acts):
 
 
 @torch.no_grad()
-def logits_of(agent, enc, steps, W, prefix=None):
+def logits_of(agent, enc, steps, W):
     b = enc.batch(steps)
-    logits, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=False,
-                              prefix=prefix)
+    logits, _, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=False)
     return logits.float().masked_fill(~b["cand_mask"], -1e9).cpu()
 
 
@@ -139,7 +138,7 @@ def contexts(enc, streams, probes, mode, budget):
 
 
 @torch.no_grad()
-def run_context(agent, enc, probes, ctx, dev, max_tokens=24000, prefix=None):
+def run_context(agent, enc, probes, ctx, dev, max_tokens=24000):
     """Hits with the context, raw and contextually calibrated for known people (minus the logits of the bare
     probe, which takes out the base's prior for one answer whatever the text says; for strangers the bare
     probe carries the same fear, so they stay raw)."""
@@ -152,7 +151,7 @@ def run_context(agent, enc, probes, ctx, dev, max_tokens=24000, prefix=None):
             while k < len(order) and k - i < 256 and (k + 1 - i) * lens[order[k]] <= max_tokens:
                 k += 1
             idx = order[i:k]
-            for j, lg in zip(idx, logits_of(agent, enc, [steps[j] for j in idx], agent.init_W(len(idx), dev), prefix)):
+            for j, lg in zip(idx, logits_of(agent, enc, [steps[j] for j in idx], agent.init_W(len(idx), dev))):
                 out[j] = lg
             i = k
         return torch.stack(out)
@@ -207,7 +206,6 @@ def main():
     ap.add_argument("--actions", default="test", choices=("test", "test2"))
     ap.add_argument("--seed", type=int, default=202)
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--prompt", help="trained soft prompt (icl_prompt.py): adds the summary / ICL baselines with it")
     ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN "
                                                           "(0,1,0: only the latest act counts)")
     ap.add_argument("--memory_only", action="store_true", help="skip the summary / ICL baselines")
@@ -230,15 +228,6 @@ def main():
     res["memory"]["sec"] = round(time.time() - t0, 1)
     print("memory", json.dumps(res["memory"]), flush=True)
     methods = [] if args.memory_only else [("summary", "summary", 0)] + [(f"icl-{b}", "icl", int(b)) for b in args.budgets.split(",")]
-    if args.prompt:
-        prefix = torch.load(args.prompt)["prefix"].to(dev)
-        for name, mode, budget in methods:
-            t0 = time.time()
-            hits, _, n_tok = run_context(agent, enc, probes, contexts(enc, streams, probes, mode, budget), dev,
-                                         max_tokens=12000, prefix=prefix)
-            res[name + "+prompt"] = report(probes, hits)
-            res[name + "+prompt"]["sec"] = round(time.time() - t0, 1)
-            print(name + "+prompt", json.dumps(res[name + "+prompt"]), flush=True)
     for name, mode, budget in methods:
         t0 = time.time()
         ctx = contexts(enc, streams, probes, mode, budget)

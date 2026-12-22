@@ -190,8 +190,8 @@ def main():
         rows, limit = jobs[name](), 0.7 if name == "deeds" else 0.8
         out[name] = {"test": {}, "train": {}}
         hand = [a for k in V.KINDS for sp in ("test", "test2") for a in V.ACTIONS[k].get(sp, [])] if name == "deeds" else []
-        if name == "reputation":  # static_key's hand-written ones stay unseen
-            from dragonfly.npc.static_key import TRAIT
+        if name == "reputation":  # people.py's hand-written ones stay unseen
+            from dragonfly.npc.people import TRAIT
             hand = [t.format(n="Sam") for ts in TRAIT.values() for t in ts]
         for sp in ("test", "train"):  # test first: training gives way to it
             rng.shuffle(rows)

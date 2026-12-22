@@ -6,19 +6,14 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=0, key_whiten=False, key_code=False, write_blind=False,
-               exact_store=False, concept_dim=4, code_dim=0, read_hidden=0):
-    cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
-                                   num_attention_heads=4, num_key_value_heads=2, head_dim=8,
-                                   tie_word_embeddings=True)
+def tiny_agent(**cfg):
+    """A small random Qwen3 as the base. Untrained heads are sure of nothing, so caution is off: they write anyway."""
+    base = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
+                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8, tie_word_embeddings=True)
     torch.manual_seed(0)
-    lm = transformers.Qwen3ForCausalLM(cfg)
-    return NPCAgent(NPCConfig(split_layer=1, concept_dim=concept_dim, state_dim=3, key_layer=key_layer, key_dim=16,
-                              gate_rank=gate_rank, value_pool=value_pool,
-                              erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code, write_blind=write_blind,
-                              exact_store=exact_store, code_dim=code_dim, read_hidden=read_hidden,
-                              caution=-10.0), lm=lm,  # untrained heads are sure of nothing: write anyway
-                    dtype=torch.float32)
+    lm = transformers.Qwen3ForCausalLM(base)
+    cfg = dict(split_layer=1, bos=False, code_dim=64, gate_rank=8, read_hidden=16, caution=-10.0) | cfg
+    return NPCAgent(NPCConfig(**cfg), lm=lm, dtype=torch.float32)
 
 
 def batch(B=3, T=6):
@@ -28,38 +23,30 @@ def batch(B=3, T=6):
     return ids, mask, mask.sum(1) - 1, torch.tensor([[1, 2, 3]] * B)
 
 
-@pytest.mark.parametrize("key_layer", [-1, 1])
-def test_neutral_state_and_empty_memory_are_identity(key_layer):
-    agent = tiny_agent(key_layer)
+def test_neutral_state_and_empty_memory_are_identity():
+    agent = tiny_agent()
     ids, mask, last, cand = batch()
     with torch.no_grad():
         lg, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
         h = agent.lm.model(input_ids=ids, attention_mask=mask).last_hidden_state[torch.arange(3), last]
         ref = torch.einsum("bd,bcd->bc", h, agent.lm.get_output_embeddings().weight[cand])
-    assert torch.equal(lg, ref)
+        read, _, g = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"), write=False)
+    assert torch.equal(lg, ref) and torch.equal(read, ref) and g is None
     assert W.abs().sum() > 0  # the write still happens
 
 
-def test_gradients_reach_both_matrices_but_not_the_base():
+def test_gradients_reach_the_reading_the_read_and_the_drives_but_not_the_base():
     agent = tiny_agent()
     ids, mask, last, cand = batch()
-    W = agent.init_W(3, "cpu")
-    _, W, _ = agent.step(ids, mask, last, cand, torch.rand(3, 3), W)
-    lg, _, _ = agent.step(ids, mask, last, cand, torch.rand(3, 3), W)
-    lg.sum().backward()
-    for p in (agent.v_concept, agent.write_head.v_proj.weight, agent.state_matrix.L):
+    record = torch.tensor([[0, 0], [1, 1], [2, 2]])
+    _, W, _ = agent.step(ids, mask, last, cand, torch.rand(3, 3), agent.init_W(3, "cpu"), record=record)
+    who, source, kind = agent.last_types
+    lg, _, _ = agent.step(ids, mask, last, cand, torch.rand(3, 3), W, write=False)
+    (lg[:, 0].sum() + source[:, 0].sum() + kind[:, 0].sum()).backward()
+    head = agent.write_head
+    for p in (agent.v_concept, agent.read_b, agent.state_matrix.L, head.gate_tok.weight, head.source.weight, head.kind.weight):
         assert p.grad is not None and p.grad.abs().sum() > 0
     assert all(p.grad is None for p in agent.lm.parameters())
-
-
-def test_write_is_bounded_and_masks_padding():
-    agent = tiny_agent()
-    ids, mask, last, cand = batch()
-    x0 = agent.lm.get_input_embeddings()(ids)
-    h = torch.randn(3, 6, 32) * 100
-    W, g = agent.write_head.write(h, x0, mask.float(), last, agent.init_W(3, "cpu"))
-    assert torch.all(g[0, 4:] == 0)
-    assert torch.all(W.flatten(1).norm(dim=1) < 1.0 + 1e-5)
 
 
 def test_drive_only_kl_ignores_memory_and_sees_the_drive():
@@ -73,9 +60,7 @@ def test_drive_only_kl_ignores_memory_and_sees_the_drive():
     for state, zero in ((torch.zeros(3, 3), True), (torch.ones(3, 3), False)):
         b = {"ids": ids, "mask": mask, "last_idx": last, "cand_ids": cand, "state": state}
         _, _, _, h = agent.step(ids, mask, last, cand, state, W, write=False, return_hidden=True)
-        kl_mem, kl_plain = float(lm_kl(agent, b, h, W)), float(lm_kl(agent, b, h))
-        assert (abs(kl_mem) < 1e-6) == zero
-        assert kl_plain > 1e-6  # against the plain LM the memory itself counts
+        assert (abs(float(lm_kl(agent, b, h, W))) < 1e-6) == zero
 
 
 def test_read_keep_scales_the_memory_read_per_token():
@@ -106,39 +91,25 @@ def test_crowd_probes_ask_for_the_latest_type_seen():
             assert not seen and p.step.label == (1 if p.step.state[2] > 0 else 0)
 
 
-def test_soft_prefix_equals_the_same_embeddings_as_tokens():
-    agent = tiny_agent()
-    ids, mask, last, cand = batch()
-    pre = torch.tensor([5, 9])
-    full_ids = torch.cat([pre.expand(3, -1), ids], 1)
-    full_mask = torch.cat([torch.ones(3, 2, dtype=torch.long), mask], 1)
-    with torch.no_grad():
-        lg, _, _ = agent.step(ids, mask, last, cand, torch.full((3, 3), 0.5), agent.init_W(3, "cpu"), write=False,
-                              prefix=agent.lm.get_input_embeddings()(pre))
-        ref, _, _ = agent.step(full_ids, full_mask, last + 2, cand, torch.full((3, 3), 0.5), agent.init_W(3, "cpu"),
-                               write=False)
-    assert torch.allclose(lg, ref, atol=1e-5)
-
-
 def test_style_read_starts_silent_and_leaves_the_write_alone():
     agent = tiny_agent()
     torch.manual_seed(1)
-    styled = NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, style_layer=1), lm=agent.lm,
-                      dtype=torch.float32)
+    styled = tiny_agent(style_layer=1)
     styled.load_state_dict(agent.state_dict(), strict=False)
     ids, mask, last, cand = batch()
     s = torch.rand(3, 3)
     with torch.no_grad():
         _, W, _ = agent.step(ids, mask, last, cand, s, agent.init_W(3, "cpu"))
-        ref, W_ref, _ = agent.step(ids, mask, last, cand, s, W)
-        same, _, _ = styled.step(ids, mask, last, cand, s, W)
+        ref, _, _ = agent.step(ids, mask, last, cand, s, W, write=False)
+        same, _, _ = styled.step(ids, mask, last, cand, s, W, write=False)
         styled.v_style.normal_()
-        lg, W_next, _ = styled.step(ids, mask, last, cand, s, W)
-        empty, _, _ = styled.step(ids, mask, last, cand, s, torch.zeros_like(W))
-        base, _, _ = agent.step(ids, mask, last, cand, s, torch.zeros_like(W))
+        lg, _, _ = styled.step(ids, mask, last, cand, s, W, write=False)
+        W_next = styled.step(ids, mask, last, cand, s, agent.init_W(3, "cpu"))[1]
+        empty, _, _ = styled.step(ids, mask, last, cand, s, torch.zeros_like(W), write=False)
+        base, _, _ = agent.step(ids, mask, last, cand, s, torch.zeros_like(W), write=False)
     assert torch.equal(same, ref)  # V_style = 0: the old checkpoint's behaviour
     assert not torch.allclose(lg, ref)  # the style read changes the output
-    assert torch.equal(W_next, W_ref)  # but never what is written
+    assert torch.equal(W_next, W)  # but never what is written
     assert torch.equal(empty, base)  # and reads nothing from an empty memory
 
 
@@ -186,28 +157,23 @@ class CharTok:
         return "".join(chr(i) for i in ids)
 
 
-def tiny_pool(**key):
+def tiny_pool():
     from dragonfly.npc.runtime import NPCPool
 
-    agent = tiny_agent(**key)
-    agent.cfg.style_layer = 1
-    agent.v_style = torch.nn.Parameter(torch.randn(agent.cfg.concept_dim, 32) * 0.5)
-    agent.body.layers[1].register_forward_hook(agent._style_hook)
+    agent = tiny_agent(style_layer=1)
     with torch.no_grad():
+        agent.v_style.normal_(std=0.5)
         agent.v_concept.mul_(20)
     return NPCPool(agent.eval(), CharTok())
 
 
-@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=4, write_blind=True),
-                                 dict(exact_store=True, key_code=True, write_blind=True, concept_dim=8, code_dim=64,
-                                      read_hidden=16)])
-def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key):
-    pool = tiny_pool(**key)
+def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step():
+    pool = tiny_pool()
     for n in ("a", "b"):
         pool.add(n)
     pool.set_drives("b", hunger=0.7, fear=-0.3)
     pool.observe({"a": "Sam hit you.", "b": "Lo gave you bread at the gate."})  # different lengths: padding
-    solo = tiny_pool(**key)
+    solo = tiny_pool()
     solo.add("b")
     solo.set_drives("b", hunger=0.7, fear=-0.3)
     solo.observe({"b": "Lo gave you bread at the gate."})
@@ -229,20 +195,6 @@ def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step
     assert got == seq[len(ids):]
 
 
-def test_contextual_key_is_trained_and_its_memory_is_read():
-    agent = tiny_agent(key_layer=1)
-    ids, mask, last, cand = batch()
-    W = agent.init_W(3, "cpu")
-    assert W.shape == (3, 16, 4)
-    _, W, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W)
-    lg, _, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), W)
-    lg.sum().backward()
-    assert agent.key_proj.weight.grad.abs().sum() > 0 and agent.v_concept.grad.abs().sum() > 0
-    with torch.no_grad():
-        lg0, _, _ = agent.step(ids, mask, last, cand, torch.zeros(3, 3), agent.init_W(3, "cpu"))
-    assert not torch.allclose(lg.detach(), lg0)  # a written memory changes the decision
-
-
 def test_a_deed_told_by_trade_is_recorded_for_the_doer_only(monkeypatch):
     import random
 
@@ -256,36 +208,6 @@ def test_a_deed_told_by_trade_is_recorded_for_the_doer_only(monkeypatch):
         assert f"Sam is the {act.split()[0]}" in intro and "Leo is the" in intro and "Sam" not in act
     assert acts == {"Sam": ["violent"] * 20}
     assert V.deed(rng, "train", "Sam", "kind", acts, (0.0, 0.0, 0.0), ["Sam"]).name == "Sam"  # alone: told plainly
-
-
-def test_only_the_pointer_gate_lets_the_end_of_a_sentence_choose_between_two_tokens():
-    static, agent = tiny_agent(), tiny_agent(gate_rank=4)
-    agent.load_state_dict(static.state_dict(), strict=False)
-    ids, mask, last, cand = batch()
-    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
-    _, W_ref, _ = static.step(ids, mask, last, cand, s, W0)
-    _, W, _ = agent.step(ids, mask, last, cand, s, W0)
-    assert torch.equal(W, W_ref)  # starts as the plain gate
-    h = torch.randn(1, 5, 32)
-    h = torch.cat([h, h])
-    h[1, 4] = torch.randn(32)  # same words, another ending
-    keys = torch.eye(32)[:5].expand(2, 5, 32)  # one row of W per token: its norm is that token's share of the write
-
-    def shares(a):
-        with torch.no_grad():
-            a.write_head.gate_tok.bias.fill_(20.0)  # every gate wide open (saturated)
-        W, _ = a.write_head.write(h, keys, torch.ones(2, 5), torch.tensor([4, 4]), a.init_W(2, "cpu"))
-        g = W[:, :5].norm(dim=-1)
-        return g / g.sum(1, keepdim=True)
-
-    a, b = shares(static)
-    assert torch.allclose(a, b, atol=1e-4)
-    shares(agent)[0, 0].backward()
-    assert agent.write_head.point_k.weight.grad.abs().max() > 1e-3  # still learns although the gates are saturated
-    with torch.no_grad():
-        agent.write_head.point_k.weight.normal_(std=0.5)
-        c, d = shares(agent)
-    assert not torch.allclose(c, d, atol=1e-2)
 
 
 def test_reworded_deeds_take_the_new_name(monkeypatch, tmp_path):
@@ -302,28 +224,6 @@ def test_reworded_deeds_take_the_new_name(monkeypatch, tmp_path):
     acts = {}
     st = V.deed(random.Random(0), "train", "Ann Hill", "cheat", acts, (0.0, 0.0, 0.0))
     assert st.text == " Ann Hill's cheat deed, by Ann Hill {sic}." and acts == {"Ann Hill": ["cheat"]}
-
-
-def test_the_pooled_value_starts_as_the_last_token_value_and_ignores_padding():
-    static, agent = tiny_agent(), tiny_agent(value_pool=True)
-    agent.load_state_dict(static.state_dict(), strict=False)
-    ids, mask, last, cand = batch()  # row 0 is padded from position 4
-    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
-    _, W_ref, _ = static.step(ids, mask, last, cand, s, W0)
-    _, W, _ = agent.step(ids, mask, last, cand, s, W0)
-    assert torch.equal(W, W_ref)
-    W.sum().backward()
-    assert agent.write_head.pool_v.weight.grad.abs().sum() > 0
-    with torch.no_grad():
-        agent.write_head.pool_v.weight.normal_(std=0.5)
-        agent.write_head.pool_a.weight.normal_(std=0.5)
-        h, u = torch.randn(3, 6, 32), torch.randn(3, 6, 32)
-        W1, _ = agent.write_head.write(h, u, mask.float(), last, W0)
-        h[0, 4:] = 7.0
-        W2, _ = agent.write_head.write(h, u, mask.float(), last, W0)
-        h[1, 2] = 7.0
-        W3, _ = agent.write_head.write(h, u, mask.float(), last, W0)
-    assert torch.allclose(W1, W2) and not torch.allclose(W2[1], W3[1])
 
 
 def test_hearsay_names_the_right_person_and_weighs_less_than_a_deed(monkeypatch):
@@ -363,69 +263,6 @@ def test_a_witnessed_deed_is_recorded_for_the_doer_only_and_weighs_between_rumou
     assert V.attitude(["violent", "^kind"]) == "violent"
 
 
-def test_the_erase_gate_adds_to_an_impression_without_wiping_it():
-    static, agent = tiny_agent(), tiny_agent(erase_gate=1)
-    agent.load_state_dict(static.state_dict(), strict=False)
-    _, mask, last, _ = batch()
-    h, u = torch.randn(3, 6, 32), torch.nn.functional.normalize(torch.randn(3, 6, 32), dim=-1)
-
-    def write(a, W):  # the head alone: inside the LM an earlier memory also changes the states that are written from
-        return a.write_head.write(h, u, mask.float(), last, W)[0]
-
-    with torch.no_grad():
-        first = write(static, agent.init_W(3, "cpu"))
-        assert torch.equal(write(agent, agent.init_W(3, "cpu")), first)  # nothing to erase yet
-        agent.write_head.erase.bias.fill_(30.0)
-        assert torch.allclose(write(agent, first), write(static, first), atol=1e-6)
-        agent.write_head.erase.bias.fill_(-30.0)
-        assert torch.allclose(write(agent, first), 2 * first, atol=1e-6)
-
-
-def test_whitened_keys_overlap_less_and_are_rebuilt_on_load(tmp_path):
-    from dragonfly.npc.model import whitener
-
-    torch.manual_seed(0)
-    table = torch.randn(500, 32) * torch.linspace(0.1, 3, 32) + 2.0  # a shared offset and a few strong directions
-    mean, root = whitener(table)
-
-    def overlap(x):
-        x = torch.nn.functional.normalize(x, dim=-1)
-        return (x @ x.T)[~torch.eye(len(x), dtype=torch.bool)].square().mean().sqrt()
-
-    assert overlap((table - mean) @ root) < 0.5 * overlap(table)
-    agent = tiny_agent(key_whiten=True)
-    assert not any(k.startswith("key_") for k in agent.heads_state_dict())
-    ids, mask, last, cand = batch()
-    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
-    with torch.no_grad():
-        a = agent.step(ids, mask, last, cand, s, W0)[1]
-        b = tiny_agent(key_whiten=True).step(ids, mask, last, cand, s, W0)[1]
-        c = tiny_agent().step(ids, mask, last, cand, s, W0)[1]
-    assert torch.equal(a, b) and not torch.allclose(a, c)
-
-
-def test_route_loss_rewards_a_full_write_at_the_doers_name():
-    from dragonfly.npc import village as V
-    from dragonfly.npc.train import Encoder, route_loss
-
-    class Words:
-        def __call__(self, text, **kw):
-            spans, i = [], 0
-            for w in text.split():
-                a = text.index(w, i); i = a + len(w); spans.append((a, i))
-            return {"offset_mapping": spans, "input_ids": list(range(len(spans)))}
-
-    enc = Encoder.__new__(Encoder)
-    enc.tok, enc.device = Words(), "cpu"
-    m = enc.doer_mask([V.Step(" Leo Hill hits Ann.", "event", name="Ann"), V.Step(" Leo Hill hits Ann.", "event", name="Leo Hill"),
-                       V.Step(" Leo's son hits you.", "event"), V.Step(" Leo waves.", "neutral", name="Leo")], 5)
-    assert m.tolist() == [[0, 0, 0, 1, 0], [1, 1, 0, 0, 0], [0] * 5, [0] * 5]
-    g = torch.tensor([[0.1, 0.0, 0.0, 0.8, 0.0], [0.4, 0.5, 0.0, 0.0, 0.0], [0.9, 0, 0, 0, 0], [0.9, 0, 0, 0, 0]])
-    good, wrong = route_loss(g, m), route_loss(g[:, [3, 4, 2, 0, 1]], m)
-    assert good < 0.2 < 1 < wrong and route_loss(g * 0.3, m) > 1
-    assert route_loss(g, torch.zeros_like(m)) == 0
-
-
 def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one():
     from dragonfly.npc.model import same_word
 
@@ -439,21 +276,21 @@ def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one()
             return [self.words[i] for i in ids]
 
     assert same_word(Tok(), 8).tolist() == [0, 0, 2, 3, 4, 2, 6, 7]
-    agent = tiny_agent(key_code=True)
+    agent = tiny_agent(code_dim=256)
     ids = torch.arange(64)[None]
-    u = agent.static_key(ids, agent.embed(ids)[0])[0]
+    u = agent.key(ids)[0]
     o = (u @ u.T)[~torch.eye(64, dtype=torch.bool)]
-    assert torch.allclose(u.norm(dim=-1), torch.ones(64)) and abs(o.mean()) < 0.02 and o.std() < 1.3 * 32**-0.5
+    assert torch.allclose(u.norm(dim=-1), torch.ones(64)) and abs(o.mean()) < 0.02 and o.std() < 1.3 * 256**-0.5
     assert not any(k.startswith("key_") for k in agent.heads_state_dict())
 
 
 def test_blind_writes_depend_on_the_text_alone_and_decisions_write_nothing():
-    agent = tiny_agent(write_blind=True, gate_rank=4, erase_gate=1)
+    agent = tiny_agent()
     ids, mask, last, cand = batch()
     s = torch.zeros(3, 3)
     with torch.no_grad():
         agent.v_concept.mul_(20)
-        W = torch.randn(3, 32, 4) * 0.5  # a crowded memory
+        W = torch.randn(3, 64, 8) * 0.5  # a crowded memory
         _, W1, g1 = agent.step(ids, mask, last, cand, s, W)
         _, W0, g0 = agent.step(ids, mask, last, cand, s, torch.zeros_like(W))
         assert torch.equal(g1, g0) and not torch.allclose(W1, W)  # the same gates whatever is remembered
@@ -483,7 +320,7 @@ def test_the_turn_tests_follow_the_weighted_rule_and_turns_make_mixed_records(mo
     import random
 
     from dragonfly.npc import village as V
-    from dragonfly.npc.static_key import TURNED
+    from dragonfly.npc.people import TURNED
 
     for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), (0.5, 2.0, 0.5)):
         monkeypatch.setattr(V, name, v)
@@ -505,52 +342,8 @@ def test_the_turn_tests_follow_the_weighted_rule_and_turns_make_mixed_records(mo
     assert beyond_the_latest(0.4) > 1.5 * beyond_the_latest(0.0)
 
 
-def test_one_erase_number_per_dimension_can_keep_deeds_and_fade_hearsay():
-    agent = tiny_agent(erase_gate=4)
-    _, mask, last, _ = batch()
-    h, u = torch.randn(3, 6, 32), torch.nn.functional.normalize(torch.randn(3, 6, 32), dim=-1)
-    old = torch.randn(3, 32, 4)
-    with torch.no_grad():
-        agent.write_head.erase.bias.copy_(torch.tensor([-30.0, -30.0, 30.0, 30.0]))
-        added = agent.write_head.write(h, u, mask.float(), last, torch.zeros_like(old))[0]
-        new = agent.write_head.write(h, u, mask.float(), last, old)[0]
-    assert torch.allclose((new - added)[..., :2], old[..., :2], atol=1e-5) and not torch.allclose((new - added)[..., 2:], old[..., 2:], atol=1e-2)
-
-def test_the_exact_store_is_the_stance_rule_for_any_history(monkeypatch):
-    import random
-
-    from dragonfly.npc import village as V
-    from dragonfly.npc.store import KINDS, NOTHING, ExactWriteHead, record_type
-
-    assert KINDS == V.KINDS
-    assert record_type("cheat") == (0, 1) and record_type("~kind") == (1, 0) and record_type("^violent") == (2, 2)
-    assert record_type("") == (0, NOTHING)
-    for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), (0.5, 2.0, 0.5)):
-        monkeypatch.setattr(V, name, v)
-    head, rng = ExactWriteHead(32, 8), random.Random(0)
-    records = [s + k for s in ("", "~", "^") for k in KINDS] + [""]
-    hist = [[rng.choice(records) for _ in range(6)] for _ in range(300)]
-    r = torch.zeros(300, 8)
-    for t in range(6):
-        src, kind = torch.tensor([record_type(h[t]) for h in hist]).unbind(-1)
-        add, forget = head.change(src, kind, torch.zeros(300, 2))
-        r = r - forget * r + add
-    weight = torch.tensor([1.0, 1.0, 2.0])
-    total = (r[:, :3] + V.SECONDHAND["^"] * r[:, 3:6]) * weight  # heard / seen is `heard`; the weights sit in the read
-    for h, (k, c, v) in zip(hist, total.tolist()):
-        acts = [a for a in h if a]
-        if not acts:
-            assert k == c == v == 0
-            continue
-        top, e = max(k, c, v), 1e-5  # ties go to the more dangerous reading, as in village.attitude
-        want = ("violent" if v >= top - e and v >= 1.5 * k - e else
-                "kind" if v < top - e and c < top - e and k >= 1.5 * max(c, v) - e else "cheat")
-        assert V.attitude(acts) == want, (acts, k, c, v)
-
-
-def test_exact_store_writes_the_true_type_at_the_pointed_word_and_nothing_for_small_talk():
-    kw = dict(exact_store=True, key_code=True, write_blind=True, concept_dim=8, code_dim=256, read_hidden=16)
-    agent = tiny_agent(**kw)
+def test_a_write_puts_the_true_type_at_the_pointed_word_and_nothing_for_small_talk():
+    agent = tiny_agent(code_dim=256)
     ids, mask, last, cand = batch()
     s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
     assert W0.shape == (3, 256, 8)
@@ -559,7 +352,7 @@ def test_exact_store_writes_the_true_type_at_the_pointed_word_and_nothing_for_sm
         agent.write_head.gate_tok.weight.normal_(std=3.0)  # points clearly at one word
         _, W, g = agent.step(ids, mask, last, cand, s, W0, record=record)
         at = g.argmax(1)
-        r = torch.stack([agent.static_key(ids, None)[i, at[i]] @ W[i] for i in range(3)])
+        r = torch.stack([agent.key(ids)[i, at[i]] @ W[i] for i in range(3)])
         assert torch.allclose(g[:2].amax(1), torch.ones(2)) and g[2].abs().sum() == 0 and torch.equal(W[2], W0[2])
         assert r[0, 2] > 0.8 and r[1, 3] > 0.8 * 5 / 7 and r[0, [0, 1, 3, 4, 5]].abs().max() < 1e-5
         read, _, _ = agent.step(ids, mask, last, cand, s, W0, write=False)
@@ -635,7 +428,7 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     import random
 
     from dragonfly.npc import village as V
-    from dragonfly.npc.train import Encoder, run_lives, run_lives_exact
+    from dragonfly.npc.train import Encoder, run_lives, train_pass
 
     class Tok(CharTok):
         def __call__(self, text, add_special_tokens=True, return_tensors=None, padding=False, return_offsets_mapping=False):
@@ -652,12 +445,12 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     lives = [V.sample_life(rng, 6) for _ in range(4)]
     enc, got = Encoder(Tok(), "cpu", V.CANDS), []
     for fast in (False, True):
-        agent = tiny_agent(exact_store=True, key_code=True, write_blind=True, concept_dim=8, code_dim=64, read_hidden=16)
+        agent = tiny_agent()
         with torch.no_grad():
             agent.v_concept.mul_(20)
             agent.write_head.gate_tok.weight.normal_(std=0.3, generator=torch.Generator().manual_seed(1))
         W0 = torch.randn(4, 64, 8, generator=torch.Generator().manual_seed(2)) * 0.1
-        out, W, *_ = (run_lives_exact(agent, enc, lives, W0) if fast else run_lives(agent, enc, lives, W=W0, grad=True, route=True))
+        out, W, *_ = (train_pass(agent, enc, lives, W0) if fast else run_lives(agent, enc, lives, W=W0, grad=True, taught=True))
         ce, n = 0.0, 0
         for logits, b, *_ in out:
             lab = b["label"] >= 0
@@ -669,3 +462,19 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     assert ga.keys() == gb.keys() and {"v_concept", "write_head.gate_tok.weight", "state_matrix.L"} <= ga.keys()
     for k in ga:
         assert torch.allclose(ga[k], gb[k], rtol=1e-2, atol=1e-4), k
+
+
+def test_a_model_is_saved_whole_and_one_that_learned_its_memory_update_is_refused(tmp_path, monkeypatch):
+    agent = tiny_agent(caution=1.5)
+    agent.save(tmp_path / "a.pt")
+    blob = torch.load(tmp_path / "a.pt", weights_only=False)
+    monkeypatch.setattr(NPCAgent, "__init__", lambda self, cfg, _f=NPCAgent.__init__: _f(self, cfg, lm=agent.lm, dtype=torch.float32))
+    blob["cfg"]["exact_store"] = True  # a setting the first exact-store models still carried
+    torch.save(blob, tmp_path / "b.pt")
+    back, _ = NPCAgent.load(tmp_path / "b.pt", "cpu")
+    assert back.cfg == agent.cfg and back.write_head.caution == 1.5
+    assert all(torch.equal(v, back.heads_state_dict()[k]) for k, v in agent.heads_state_dict().items())
+    blob["heads"] = {k: v for k, v in blob["heads"].items() if ".source." not in k}
+    torch.save(blob, tmp_path / "old.pt")
+    with pytest.raises(ValueError, match="npc-learned-store"):
+        NPCAgent.load(tmp_path / "old.pt", "cpu")

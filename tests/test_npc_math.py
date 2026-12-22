@@ -1,4 +1,5 @@
-"""The exact statements of docs/math-model.md, checked against the code. If one fails, the document is out of date."""
+"""The exact statements of docs/math-model.md, checked against the code. If one fails, the document is out of date.
+(Statements about the learned gates are checked at the git tag npc-learned-store.)"""
 
 import pytest
 import torch
@@ -6,14 +7,15 @@ import torch.nn.functional as F
 
 pytest.importorskip("transformers")
 
-from dragonfly.npc.model import CausalWriteHead, NormedStateMatrix  # noqa: E402
+from dragonfly.npc.model import NormedStateMatrix  # noqa: E402
+from dragonfly.npc.store import ExactWriteHead  # noqa: E402
 
-D, K, T = 32, 4, 7
+D, C, K, T = 32, 40, 8, 7
 
 
-def head(**kw):
+def head():
     torch.manual_seed(0)
-    h = CausalWriteHead(D, K, **kw)
+    h = ExactWriteHead(D, K, rank=8, caution=-10.0)
     for p in h.parameters():
         torch.nn.init.normal_(p, std=0.3)
     return h.eval()
@@ -21,61 +23,71 @@ def head(**kw):
 
 def sentence(B=5, seed=1):
     g = torch.Generator().manual_seed(seed)
-    h, u = (torch.randn(B, T, D, generator=g) for _ in range(2))
+    h, u = torch.randn(B, T, D, generator=g), torch.randn(B, T, C, generator=g)
     return h, F.normalize(u, dim=-1), torch.ones(B, T), torch.full((B,), T - 1)
 
 
 @torch.no_grad()
-def test_a_write_is_affine_in_the_memory_and_never_expands_it():
-    w = head(gate_rank=8, value_pool=True, erase_gate=K)
+def test_a_write_is_affine_in_the_memory():
+    w = head()
     h, u, mask, last = sentence()
-    W = torch.randn(5, D, K)
-    new, _, g = w.write(h, u, mask, last, W, share=True)
-    written = w.write(h, u, mask, last, torch.zeros_like(W))[0]  # a v^T: what an empty memory gets
-    e = torch.sigmoid(w.erase(F.rms_norm(h, (D,))[:, -1]))  # one number per memory dimension
+    record = torch.tensor([[0, 0], [1, 1], [2, 2], [0, 3], [2, 0]])
+    W = torch.randn(5, C, K)
+    new, g, _ = w.write(h, u, mask, last, W, record)
+    free = w.read(h, mask, last)[3]
+    add, forget = w.change(*record.unbind(-1), free)
     A = torch.einsum("bt,bti,btj->bij", g, u, u)
-    assert torch.allclose(new, W - e[:, None] * (A @ W) + written, atol=1e-5)
-    assert ((new - written).norm(dim=1) <= W.norm(dim=1) + 1e-5).all()
-    assert (g.sum(1) <= 1 + 1e-5).all() and torch.linalg.matrix_norm(written).max() < 1
+    a = torch.einsum("bt,bti->bi", g, u)
+    assert torch.allclose(new, W - (A @ W) * forget[:, None] + a[:, :, None] * add[:, None], atol=1e-5)
+    assert torch.equal(new[3], W[3])  # nothing happened
 
 
 @torch.no_grad()
 def test_a_stranger_reads_a_kernel_regression_on_the_people_known():
-    w = head(erase_gate=K)
+    w = head()
     h, _, mask, last = sentence(B=1)
-    names = F.normalize(torch.randn(5, D) + 0.5, dim=1)
-    W = torch.zeros(1, D, K)
+    names = F.normalize(torch.randn(5, C) + 0.5, dim=1)
+    W = torch.zeros(1, C, K)
     for i in range(20):
-        W = w.write(h.roll(i, 1), names[torch.randint(5, (T,))][None], mask, last, W)[0]
-    s = F.normalize(torch.randn(D) + 0.5, dim=0)
+        W = w.write(h.roll(i, 1), names[torch.randint(5, (T,))][None], mask, last, W, torch.tensor([[i % 3, i % 3]]))[0]
+    s = F.normalize(torch.randn(C) + 0.5, dim=0)
     known = names @ W[0]
-    assert torch.allclose(s @ W[0], (names @ s) @ torch.linalg.solve(names @ names.T, known), atol=1e-5)
+    assert torch.allclose(s @ W[0], (names @ s) @ torch.linalg.solve(names @ names.T, known), atol=1e-4)
 
 
 @torch.no_grad()
-def test_repeating_one_sentence_ends_at_value_over_erase():
-    w = head(erase_gate=K)
-    h, u, mask, last = sentence(B=1)
-    u = u[:, :1].expand(-1, T, -1)  # one person
-    v = w.write(h, u, mask, last, torch.zeros(1, D, K), share=True)
-    gamma, e = v[2].sum(), torch.sigmoid(w.erase(F.rms_norm(h, (D,))[:, -1]))
-    W = torch.zeros(1, D, K)
-    for _ in range(3000):
-        W = w.write(h, u, mask, last, W)[0]
-    assert torch.allclose(u[0, :1] @ W[0], (u[0, :1] @ v[0][0]) / gamma / e, atol=1e-5)
+def test_repeating_one_kind_of_news_ends_at_its_size_over_what_is_forgotten():
+    w = ExactWriteHead(D, K)
+    for source, size in ((0, 1.0), (1, w.heard), (2, 1.0)):
+        r = torch.zeros(1, K)
+        for _ in range(60):
+            add, forget = w.change(torch.tensor([source]), torch.tensor([1]), torch.zeros(1, K - 6))
+            r = r - forget * r + add
+        assert torch.allclose(r[0, 1 + 3 * (source > 0)], torch.tensor(size / (1 - w.keep)))
 
 
 @torch.no_grad()
-def test_only_the_pointer_lets_later_words_change_whose_name_gets_more():
+def test_later_words_can_change_whose_name_is_written_to():
+    w = head()
     h, u, mask, last = sentence(B=64)
     h[:] = h[:1]
     h[:, -1] = torch.randn(64, D)  # the same words, 64 different endings
-    W = torch.zeros(64, D, K)
-    first = {}
-    for rank in (0, 8):
-        g = head(gate_rank=rank).write(h, u, mask, last, W, share=True)[2]
-        first[rank] = (g[:, 1] > g[:, 3]).float().mean().item()
-    assert first[0] in (0.0, 1.0) and 0.0 < first[8] < 1.0
+    who = w.read(h, mask, last)[0]
+    assert 0.0 < (who[:, 1] > who[:, 3]).float().mean().item() < 1.0
+    w.point_k.weight.zero_()  # without the pointer the order of two earlier words is settled before the ending
+    who = w.read(h, mask, last)[0]
+    assert (who[:, 1] > who[:, 3]).float().mean().item() in (0.0, 1.0)
+
+
+def test_the_stances_are_not_all_convex_regions():
+    """No linear reader of (kind, cheat, violent) sums can be the stance rule: two records that call for avoiding add up to
+    one that calls for fleeing."""
+
+    def stance(k, c, v):  # village.attitude on weighted sums, margin 0.5
+        return "flee" if v >= max(k, c) and v >= 1.5 * k else "greet" if k > max(c, v) and k >= 1.5 * max(c, v) else "avoid"
+
+    a, b = (1.0, 0.0, 1.4), (0.0, 1.0, 0.95)
+    assert stance(*a) == stance(*b) == "avoid" and stance(*(x + y for x, y in zip(a, b))) == "flee"
 
 
 @torch.no_grad()
@@ -87,16 +99,13 @@ def test_opposite_drives_differ_by_an_exactly_linear_term():
 
 
 @torch.no_grad()
-def test_blind_writes_are_affine_in_the_memory_through_the_whole_model():
+def test_writes_are_affine_in_the_memory_through_the_whole_model():
     from test_npc import batch, tiny_agent
 
     ids, mask, last, cand = batch()
-    for blind in (True, False):
-        agent = tiny_agent(gate_rank=4, erase_gate=4, write_blind=blind)
-        for p in (agent.v_concept, agent.write_head.erase.weight, agent.write_head.point_k.weight):
-            torch.nn.init.normal_(p)
-        P, Q = torch.randn(2, 3, 32, 4)
-        after = lambda W, s=0.0: agent.step(ids, mask, last, cand, torch.full((3, 3), s), W)[1]
-        gap = (after(P + Q) - after(P) - after(Q) + after(0 * P)).abs().max()
-        assert (gap < 1e-4) == blind
-        assert torch.equal(after(P), after(P, 1.0))  # the drives never enter a write
+    agent = tiny_agent()
+    torch.nn.init.normal_(agent.v_concept)
+    P, Q = torch.randn(2, 3, 64, 8)
+    after = lambda W, s=0.0: agent.step(ids, mask, last, cand, torch.full((3, 3), s), W)[1]
+    assert (after(P + Q) - after(P) - after(Q) + after(0 * P)).abs().max() < 1e-4
+    assert torch.equal(after(P), after(P, 1.0))  # the drives never enter a write
