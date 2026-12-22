@@ -27,7 +27,7 @@ from dragonfly.npc.train import Encoder, make_tokenizer
 SP = "test"
 Z = (0.0, 0.0, 0.0)
 AGE_BINS = (10, 50, 150, 10**9)
-KNOWN_BINS = (5, 10, 15, 10**9)
+KNOWN_BINS = (5, 10, 15, 30, 60, 10**9)
 
 
 @dataclass
@@ -196,6 +196,8 @@ def main():
     ap.add_argument("--agents", type=int, default=48)
     ap.add_argument("--T", type=int, default=400)
     ap.add_argument("--P", type=int, default=20, help="village size per agent (of the held-out names)")
+    ap.add_argument("--all_names", action="store_true",
+                    help="villagers and strangers from the training names too (the held-out ones are too few for P = 100)")
     ap.add_argument("--every", type=int, default=50)
     ap.add_argument("--p_event", type=float, default=0.1)
     ap.add_argument("--p_mention", type=float, default=0.2)
@@ -214,6 +216,8 @@ def main():
     V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = map(float, args.label_rule.split(","))
     for k in V.KINDS:
         V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
+    if args.all_names:
+        V.TEST_NAMES = list(V.NAMES)
     dev = args.device
     agent, _ = NPCAgent.load(args.ckpt, dev)
     enc = Encoder(make_tokenizer(agent.cfg.model_name), dev, V.CANDS)

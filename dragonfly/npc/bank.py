@@ -39,6 +39,11 @@ WAYS = {
               "what a traveller says", "common knowledge in the village"],
     "test": ["a guard's remark at the gate", "a priest's quiet word", "talk among wedding guests", "what a shopkeeper whispers"],
 }
+ANGLES = {
+    "train": ["what Sam is like", "what Sam always does", "what Sam once did to someone", "a warning or a recommendation about Sam",
+              "what Sam is known for", "what Sam would do for or to anyone", "what others have learned about Sam"],
+    "test": ["what children know about Sam", "what Sam does when nobody is looking", "how Sam treats the weak"],
+}
 SCENES = {
     "train": ["the market square", "the tavern", "the river bank", "a harvest field", "the well", "a feast", "the road",
               "a barn or stable", "the mill", "a street at night"],
@@ -84,7 +89,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", required=True)
-    ap.add_argument("--parts", default="deeds,hearsay,witness", help="which to write; the file keeps its other parts")
+    ap.add_argument("--parts", default="deeds,hearsay,witness,reputation", help="which to write; the file keeps its other parts")
     args = ap.parse_args()
     wait_ready()
 
@@ -113,6 +118,14 @@ def main():
         return [(sp, kind, " " + t + ".") for t in got if len(t.split()) < 28 and len(re.findall(r"\bSam\b", t)) >= 1
                 and bool(re.search(r"\bMara\b", t)) == teller and '"' not in t]
 
+    def ask_reputation(job):
+        sp, kind, angle, _ = job
+        got = lines(f"Write 20 different short, flat statements about the reputation or character of a person called Sam: {angle}. "
+                    f"Each one makes clear that Sam is {FAME[kind]}. 3 to 10 words each. Name Sam in every one and nobody else, never "
+                    "'you' or 'I'. No quotation marks. Start them differently and vary the wording a lot.")
+        return [(sp, kind, " " + t + ".") for t in got if 2 < len(t.split()) < 13 and len(re.findall(r"\bSam\b", t)) == 1
+                and not re.search(r"\b([Yy]ou|I|Mara)\b", t) and '"' not in t]
+
     def ask_witness(job):
         sp, kind, scene, other_first = job
         order = ("Mara comes first in the sentence and Sam only later, for example 'Mara is ... by Sam' or 'Mara ... when Sam ...'. "
@@ -126,8 +139,9 @@ def main():
 
     def keep(kind_of, rows):  # a second reading that does not know the intended label
         def sure(r):
+            judge = JUDGE["hearsay" if kind_of == "reputation" else kind_of]
             text = f"Sam {r[2]}." if kind_of == "deed" else r[2].strip()
-            lp, _ = choose([{"role": "system", "content": JUDGE[kind_of]}, {"role": "user", "content": text}],
+            lp, _ = choose([{"role": "system", "content": judge}, {"role": "user", "content": text}],
                            [*V.KINDS, "neither"] if kind_of == "witness" else list(V.KINDS))
             rest = max(v for k, v in lp.items() if k != r[1])
             return lp[r[1]] > rest + 1.0
@@ -146,11 +160,16 @@ def main():
                                                                   for k in V.KINDS for m in (False, True)]), [])),
         "witness": lambda: keep("witness", sum(pmap(ask_witness, [(sp, k, w, m) for sp, ws in SCENES.items() for w in ws
                                                                   for k in V.KINDS for m in (False, True)]), [])),
+        "reputation": lambda: keep("reputation", sum(pmap(ask_reputation, [(sp, k, w, i) for sp, ws in ANGLES.items() for w in ws
+                                                                          for k in V.KINDS for i in range(3)]), [])),
     }
     for name in parts:
         rows, limit = jobs[name](), 0.7 if name == "deeds" else 0.8
         out[name] = {"test": {}, "train": {}}
         hand = [a for k in V.KINDS for sp in ("test", "test2") for a in V.ACTIONS[k].get(sp, [])] if name == "deeds" else []
+        if name == "reputation":  # static_key's hand-written ones stay unseen
+            from dragonfly.npc.static_key import TRAIT
+            hand = [t.format(n="Sam") for ts in TRAIT.values() for t in ts]
         for sp in ("test", "train"):  # test first: training gives way to it
             rng.shuffle(rows)
             for k in V.KINDS:

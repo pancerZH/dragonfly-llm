@@ -57,13 +57,14 @@ class Encoder:
 
 
 def route_loss(g, doer):
-    """-log of the part of each event's write that lands on the name of the one it is recorded for. It says where to
-    write, not how strongly; the decisions alone teach this slowly when a sentence names two people."""
+    """-log of what the name of the one an event is recorded for gets of the unit of writing: write it down, and at the
+    right name. The decisions alone teach both slowly (two people in a sentence; a reputation told in five words, which
+    looks like an idle mention). How much it counts against what is already known is left to the value and erase gate."""
     rows = doer.sum(1) > 0
     if not rows.any():
         return g.sum() * 0.0
     g, doer = g[rows].float(), doer[rows]
-    return -(((g * doer).sum(1) + 1e-4) / (g.sum(1) + 1e-4)).log().mean()
+    return -((g * doer).sum(1) + 1e-3).clamp_max(1.0).log().mean()
 
 
 def make_tokenizer(name):
@@ -167,7 +168,7 @@ def main():
     ap.add_argument("--key_layer", type=int, default=-1,
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
-    ap.add_argument("--route", type=float, default=0.0, help="weight of route_loss: teach directly whose name to write to")
+    ap.add_argument("--route", type=float, default=0.0, help="weight of route_loss: teach directly to write events down, at the right name")
     ap.add_argument("--key_whiten", action="store_true", help="static key from whitened embeddings (names overlap less)")
     ap.add_argument("--erase_gate", action="store_true",
                     help="the sentence sets how much of the old impression a write wipes (hearsay should add, not wipe)")

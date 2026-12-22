@@ -143,6 +143,12 @@ WITNESS_TESTS = {
 }
 
 
+REPUTATION_TESTS = {
+    "short reputation 1 person": lambda r: (lambda n, k: [V.heard(r, "reputation", n, k), V.distract(r, SP),
+                                                          V.meet(r, SP, n, k, rs(r))])(r.choice(V.TEST_NAMES), r.choice(V.KINDS)),
+}
+
+
 def relation(agent, enc, n_lives):
     """A deed by n's relative, then meet n calm: n is a stranger, so the right answer is greet."""
     rng = random.Random(23)
@@ -172,7 +178,8 @@ def main():
     if args.bank:
         V.load_bank(args.bank)
     res = {}
-    for name, make in (TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})).items():
+    for name, make in (TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})
+                       | (REPUTATION_TESTS if "reputation" in V.HEARSAY_TEXTS else {})).items():
         rng = random.Random(17)
         s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
         res[name] = s

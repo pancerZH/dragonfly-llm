@@ -399,7 +399,7 @@ def test_whitened_keys_overlap_less_and_are_rebuilt_on_load(tmp_path):
     assert torch.equal(a, b) and not torch.allclose(a, c)
 
 
-def test_route_loss_rewards_writing_at_the_doers_name_and_not_writing_more():
+def test_route_loss_rewards_a_full_write_at_the_doers_name():
     from dragonfly.npc import village as V
     from dragonfly.npc.train import Encoder, route_loss
 
@@ -417,5 +417,5 @@ def test_route_loss_rewards_writing_at_the_doers_name_and_not_writing_more():
     assert m.tolist() == [[0, 0, 0, 1, 0], [1, 1, 0, 0, 0], [0] * 5, [0] * 5]
     g = torch.tensor([[0.1, 0.0, 0.0, 0.8, 0.0], [0.4, 0.5, 0.0, 0.0, 0.0], [0.9, 0, 0, 0, 0], [0.9, 0, 0, 0, 0]])
     good, wrong = route_loss(g, m), route_loss(g[:, [3, 4, 2, 0, 1]], m)
-    assert good < 0.1 < 1 < wrong and torch.isclose(route_loss(g * 0.3, m), good, atol=1e-3)
+    assert good < 0.2 < 1 < wrong and route_loss(g * 0.3, m) > 1
     assert route_loss(g, torch.zeros_like(m)) == 0

@@ -303,6 +303,9 @@ def load_bank(path):
         ACTIONS[k]["train"] += [a for a in bank["deeds"]["train"][k] if a not in ACTIONS[k]["train"]]
         ACTIONS[k]["bank"] = bank["deeds"]["test"][k]
     HEARSAY_TEXTS.update(bank["hearsay"])
+    if "reputation" in bank:  # short flat statements ("Sam would steal from a blind man"): hearsay too, tested apart
+        HEARSAY_TEXTS["train"] = {k: bank["hearsay"]["train"][k] + bank["reputation"]["train"][k] for k in KINDS}
+        HEARSAY_TEXTS["reputation"] = bank["reputation"]["test"]
     WITNESS_TEXTS.update(bank.get("witness", {}))
 
 
