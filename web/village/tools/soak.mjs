@@ -1,0 +1,41 @@
+// Long headless run of the village with the stand-in brain: does its social life stay alive?
+// Usage: node web/village/tools/soak.mjs [--days 160] [--seeds 4] [--noise 0.1] [--firsthand]
+// Fails when, on any evening from day 20 on, trust or bad blood (wary + fear) covers under 10% or over 80% of the
+// table, or when a villager lives through more than 25 sentences a day (what the model's long tests cover).
+
+import { StandInBrain } from "../engine/brain.js";
+import { STATES } from "../engine/rule.js";
+import { DAY, World } from "../engine/world.js";
+
+const arg = (name, def) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? def : +process.argv[i + 1]; };
+const DAYS = arg("days", 160), SEEDS = arg("seeds", 4), noise = arg("noise", 0);
+let failed = false;
+
+for (let seed = 1; seed <= SEEDS; seed++) {
+  const brain = new StandInBrain({ noise });
+  if (process.argv.includes("--firsthand")) brain.info.caps = { hearsay: false, witness: false };
+  const w = new World({ seed, brain }), t0 = performance.now(), evenings = [];
+  await w.init();
+  for (let d = 1; d <= DAYS; d++) {
+    for (let k = 0; k < DAY; k++) await w.tick();
+    const n = Object.fromEntries(STATES.map((s) => [s, 0]));
+    for (const [v, p] of w.pairs) n[w.now[v][p].state] += 1 / w.pairs.length;
+    evenings.push(n);
+  }
+  const late = evenings.slice(Math.min(19, DAYS - 1)), range = (f) => [Math.min(...late.map(f)), Math.max(...late.map(f))].map((x) => Math.round(100 * x));
+  const trust = range((n) => n.trust), bad = range((n) => n.wary + n.fear);
+  const per = (f) => +(w.log.filter(f).length / DAYS / w.people.length).toFixed(2);
+  const lived = Math.max(...w.people.map((p) => w.lived[p.id].length)) / DAYS;
+  const agree = w.pairs.filter(([v, p]) => w.now[v][p].state === w.now[v][p].rule).length / w.pairs.length;
+  const mix = (n) => STATES.map((s) => `${s} ${Math.round(100 * n[s])}%`).join("  ");
+  const ok = trust[0] >= 10 && trust[1] <= 80 && bad[0] >= 10 && bad[1] <= 80 && lived <= 25;
+  failed ||= !ok;
+  console.log(`seed ${seed}: ${ok ? "ok  " : "FAIL"} trust ${trust.join("-")}%  bad blood ${bad.join("-")}%  agrees with rule ${Math.round(100 * agree)}%  ${Math.round(performance.now() - t0)} ms`);
+  console.log(`  day 1:   ${mix(evenings[0])}\n  day ${String(DAYS).padEnd(4)} ${mix(evenings.at(-1))}`);
+  console.log(`  a day per villager: meetings ${2 * per((e) => e.type === "meet")}  deeds ${["kind", "cheat", "violent"].map((k) => `${k} ${per((e) => e.type === "deed" && e.kind === k)}`).join(" ")}`
+    + `  told ${per((e) => e.type === "told")}  trades ${per((e) => e.type === "trade")}  bought ${per((e) => e.type === "trade" && e.answers[0].choice === " buy")}`
+    + `  inn ${per((e) => e.type === "inn" && e.answers[0].choice === " rent")}  sentences (most) ${lived.toFixed(1)}`);
+  const from = (id) => w.pairs.filter(([, p]) => p === id).map(([v]) => w.now[v][id].state);
+  console.log("  seen as: " + w.people.map((p) => `${p.id}/${p.temper} ${STATES.map((s) => from(p.id).filter((x) => x === s).length).join(":")}`).join("  "));
+}
+process.exit(failed ? 1 : 0);
