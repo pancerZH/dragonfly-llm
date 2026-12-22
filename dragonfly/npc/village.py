@@ -431,6 +431,10 @@ def pick_other(rng, cast, life):
     return rng.choice(others) if others and rng.random() < 0.7 else rng.choice(cast)
 
 
+# Share of events in which someone with a record does another kind of thing than their latest one, and of decisions that
+# are about someone with a mixed record. Else 9 in 10 decisions follow the latest act alone, and the rest of the stance
+# rule (a brute who helps you once is still not trusted) is hardly ever asked for.
+TURNS = 0.0
 HUNGRY_TRADE = 0.4  # share of trades that put a known person against a strong hunger
 MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own read can answer
 
@@ -472,7 +476,12 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
     someone (labels from attitude(acts)); a meeting may be with an outsider, who never acts (a stranger)."""
     s = train_state(rng)
     r = rng.random()
+    mixed = [n for n in acts if len({k.lstrip("".join(SECONDHAND)) for k in acts[n]}) > 1] if TURNS > 0 else []
     if not life.steps and life.opens_with_event or r < 0.28:
+        if TURNS > 0 and acts and rng.random() < TURNS:
+            n = rng.choice(sorted(acts))
+            last = acts[n][-1].lstrip("".join(SECONDHAND))
+            return deed(rng, split, n, rng.choice([k for k in KINDS if k != last]), acts, s, cast)
         n = rng.choice(cast)
         return deed(rng, split, n, act_kind(n), acts, s, cast)
     if r < 0.36:
@@ -481,6 +490,8 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
         return distract(rng, split, s)
     if r < 0.68:
         n = rng.choice(outsiders) if outsiders and rng.random() < p_outsider else pick_other(rng, cast, life)
+        if mixed and rng.random() < TURNS:
+            n = rng.choice(mixed)
         return meet(rng, split, n, attitude(acts.get(n)), s)  # may be a stranger: fear decides
     if r < 0.82:
         if acts and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused

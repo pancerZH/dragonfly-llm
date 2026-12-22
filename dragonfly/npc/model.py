@@ -17,9 +17,10 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
     sentence points at the token to write to, and the tokens compete for the one unit of writing:
         `g = g_raw e^p / max(1, sum_j g_raw_j e^p_j)`,  `p_j = q(h_last) . k(h_j) / rank`,  `k = 0` at the start.
     (Inside the sigmoid `p` would not learn: with two names both gates sit near 1, where it has no gradient.)
-    With `erase_gate` a sentence can add to what is remembered without wiping it, `(v - e u_j^T W_t)`, e in (0, 1)
-    from h_last and near 1 at the start. One gate for both cannot treat a rumour right: written strongly enough to
-    count when it is all the NPC knows, it also erases what that person did to the NPC.
+    With `erase_gate` a sentence can add to what is remembered without wiping it, `(v - e * u_j^T W_t)`, e in (0, 1)
+    from h_last, 1/2 at the start. One gate for both cannot treat a rumour right: written strongly enough to count
+    when it is all the NPC knows, it also erases what that person did to the NPC. With one e per memory dimension
+    (erase_gate = concept_dim) hearsay can fade earlier hearsay and leave deeds alone.
     With `write_blind` a sentence is either lived through (written, the memory not read) or decided on (read, nothing
     written). Reading while writing puts everyone's faint traces on every word, which in a big village shuts the gate
     on one event in five; and what is written then depends on the text alone.
@@ -58,14 +59,14 @@ class NPCConfig:
     write_blind: bool = False  # events are written without reading memory, decisions read without writing
     key_code: bool = False  # static key = a random code per word, unrelated between words
     key_whiten: bool = False  # static key from whitened embeddings: names overlap less
-    erase_gate: bool = False  # the sentence sets how much of the old impression a write wipes
+    erase_gate: int = 0  # the sentence sets how much of the old impression a write wipes: 1 number, or concept_dim
     value_pool: bool = False  # the written value also reads an attention pool over the sentence
     gate_rank: int = 0  # > 0: the write gate gets a pointer term of this rank
 
 
 class CausalWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, gate_rank: int = 0, value_pool: bool = False,
-                 erase_gate: bool = False):
+                 erase_gate: int = 0):
         super().__init__()
         self.gate_rank, self.value_pool, self.erase_gate = gate_rank, value_pool, erase_gate
         self.d_model = d_model
@@ -84,9 +85,9 @@ class CausalWriteHead(nn.Module):
             nn.init.zeros_(self.point_q.bias)
             nn.init.zeros_(self.point_k.weight)
         if erase_gate:
-            self.erase = nn.Linear(d_model, 1)
+            self.erase = nn.Linear(d_model, int(erase_gate))
             nn.init.zeros_(self.erase.weight)
-            nn.init.constant_(self.erase.bias, 3.0)
+            nn.init.zeros_(self.erase.bias)
         if value_pool:
             self.pool_a = nn.Linear(d_model, 1, bias=False)
             self.pool_v = nn.Linear(d_model, concept_dim, bias=False)

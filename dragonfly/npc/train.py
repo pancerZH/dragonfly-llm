@@ -181,8 +181,11 @@ def main():
                                                               "read without writing")
     ap.add_argument("--key_code", action="store_true", help="static key = a random code per word (names do not overlap)")
     ap.add_argument("--key_whiten", action="store_true", help="static key from whitened embeddings (names overlap less)")
-    ap.add_argument("--erase_gate", action="store_true",
-                    help="the sentence sets how much of the old impression a write wipes (hearsay should add, not wipe)")
+    ap.add_argument("--erase_gate", type=int, default=0,
+                    help="the sentence sets how much of the old impression a write wipes (hearsay should add, not wipe): "
+                         "1 = one number, concept_dim = one per memory dimension")
+    ap.add_argument("--turns", type=float, default=0.0,
+                    help="share of events in which a known person turns, and of decisions about one who did (village.TURNS)")
     ap.add_argument("--value_pool", action="store_true",
                     help="the written value also reads an attention pool over the sentence, not only its last token")
     ap.add_argument("--gate_rank", type=int, default=0,
@@ -209,6 +212,7 @@ def main():
     shares = [float(x) for x in args.ref_forms.split(",")]
     (world.NAME_FORMS, world.SHARED_FIRST, world.PRONOUN_DEEDS, world.KIN_DEEDS,
      world.TRADE_DEEDS) = shares + [0.0] * (5 - len(shares))
+    world.TURNS = args.turns
     if args.bank:
         path, *shares = args.bank.split(",")
         world.load_bank(path)

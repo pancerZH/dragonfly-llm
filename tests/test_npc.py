@@ -6,7 +6,7 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, key_whiten=False, key_code=False, write_blind=False):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=0, key_whiten=False, key_code=False, write_blind=False):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
@@ -195,7 +195,7 @@ def tiny_pool(**key):
     return NPCPool(agent.eval(), CharTok())
 
 
-@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=True, write_blind=True)])
+@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=4, write_blind=True)])
 def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key):
     pool = tiny_pool(**key)
     for n in ("a", "b"):
@@ -359,7 +359,7 @@ def test_a_witnessed_deed_is_recorded_for_the_doer_only_and_weighs_between_rumou
 
 
 def test_the_erase_gate_adds_to_an_impression_without_wiping_it():
-    static, agent = tiny_agent(), tiny_agent(erase_gate=True)
+    static, agent = tiny_agent(), tiny_agent(erase_gate=1)
     agent.load_state_dict(static.state_dict(), strict=False)
     _, mask, last, _ = batch()
     h, u = torch.randn(3, 6, 32), torch.nn.functional.normalize(torch.randn(3, 6, 32), dim=-1)
@@ -443,7 +443,7 @@ def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one()
 
 
 def test_blind_writes_depend_on_the_text_alone_and_decisions_write_nothing():
-    agent = tiny_agent(write_blind=True, gate_rank=4, erase_gate=True)
+    agent = tiny_agent(write_blind=True, gate_rank=4, erase_gate=1)
     ids, mask, last, cand = batch()
     s = torch.zeros(3, 3)
     with torch.no_grad():
@@ -472,3 +472,41 @@ def test_idle_talk_is_a_neutral_step_with_no_record(monkeypatch):
         seen.add(st.text)
     assert {" Leo sweeps.", " Leo talks to Ann."} < seen
     assert all("Ann" not in V.neutral(rng, "train", "Leo").text for _ in range(20))  # nobody else around
+
+
+def test_the_turn_tests_follow_the_weighted_rule_and_turns_make_mixed_records(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+    from dragonfly.npc.static_key import TURNED
+
+    for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), (0.5, 2.0, 0.5)):
+        monkeypatch.setattr(V, name, v)
+    assert all(V.attitude(list(acts)) == stance for acts, stance in TURNED.values())
+
+    def beyond_the_latest(turns):
+        monkeypatch.setattr(V, "TURNS", turns)
+        rng, differ, total = random.Random(0), 0, 0
+        for _ in range(300):
+            acts, life = {}, V.Life()
+            for _ in range(16):
+                st = V.next_step(rng, "train", ["Leo", "Ann", "Sam"], acts, life, lambda n: rng.choice(V.KINDS))
+                life.steps.append(st)
+                if st.kind == "meet" and acts.get(st.name):
+                    total += 1
+                    differ += V.attitude(acts[st.name]) != acts[st.name][-1]
+        return differ / total
+
+    assert beyond_the_latest(0.4) > 1.5 * beyond_the_latest(0.0)
+
+
+def test_one_erase_number_per_dimension_can_keep_deeds_and_fade_hearsay():
+    agent = tiny_agent(erase_gate=4)
+    _, mask, last, _ = batch()
+    h, u = torch.randn(3, 6, 32), torch.nn.functional.normalize(torch.randn(3, 6, 32), dim=-1)
+    old = torch.randn(3, 32, 4)
+    with torch.no_grad():
+        agent.write_head.erase.bias.copy_(torch.tensor([-30.0, -30.0, 30.0, 30.0]))
+        added = agent.write_head.write(h, u, mask.float(), last, torch.zeros_like(old))[0]
+        new = agent.write_head.write(h, u, mask.float(), last, old)[0]
+    assert torch.allclose((new - added)[..., :2], old[..., :2], atol=1e-5) and not torch.allclose((new - added)[..., 2:], old[..., 2:], atol=1e-2)

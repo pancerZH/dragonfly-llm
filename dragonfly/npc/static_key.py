@@ -151,6 +151,22 @@ def idle(r, form):  # small talk about someone changes nothing: a stranger stays
     return [V.ev(r, SP, n, k)] + talk + [V.meet(r, SP, n, k, rs(r))]
 
 
+# What is left of the past under the weighted stance rule (0.5,2,0.5): deeds, oldest first, and the stance they leave.
+TURNED = {
+    "hurt, then helped: avoid": (("violent", "kind"), "cheat"),
+    "hurt, then cheated: flee": (("violent", "cheat"), "violent"),
+    "hurt twice, helped: flee": (("violent", "violent", "kind"), "violent"),
+    "hurt, helped twice: greet": (("violent", "kind", "kind"), "kind"),
+    "cheated, then helped: greet": (("cheat", "kind"), "kind"),
+}
+
+
+def turned(r, acts, stance):
+    n = r.choice(V.TEST_NAMES)
+    return [V.ev(r, SP, n, k) for k in acts] + [V.distract(r, SP), V.meet(r, SP, n, stance, rs(r))]
+
+
+TURN_TESTS = {name: (lambda r, a=a, k=k: turned(r, a, k)) for name, (a, k) in TURNED.items()}
 IDLE_TESTS = {
     "idle talk about a stranger": lambda r: idle(r, "stranger"),
     "deed, then idle talk": lambda r: idle(r, "known"),
@@ -190,7 +206,7 @@ def main():
     if args.bank:
         V.load_bank(args.bank)
     res = {}
-    for name, make in (TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})
+    for name, make in (TESTS | TURN_TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})
                        | (REPUTATION_TESTS if "reputation" in V.HEARSAY_TEXTS else {})
                        | (IDLE_TESTS if V.IDLE_TEXTS else {})).items():
         rng = random.Random(17)
