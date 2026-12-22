@@ -16,7 +16,8 @@ def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=0, key_wh
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=concept_dim, state_dim=3, key_layer=key_layer, key_dim=16,
                               gate_rank=gate_rank, value_pool=value_pool,
                               erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code, write_blind=write_blind,
-                              exact_store=exact_store, code_dim=code_dim, read_hidden=read_hidden), lm=lm,
+                              exact_store=exact_store, code_dim=code_dim, read_hidden=read_hidden,
+                              caution=-10.0), lm=lm,  # untrained heads are sure of nothing: write anyway
                     dtype=torch.float32)
 
 
