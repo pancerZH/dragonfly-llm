@@ -6,7 +6,7 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, key_whiten=False):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
@@ -14,7 +14,7 @@ def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False):
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
                               gate_rank=gate_rank, value_pool=value_pool,
-                              erase_gate=erase_gate), lm=lm,
+                              erase_gate=erase_gate, key_whiten=key_whiten), lm=lm,
                     dtype=torch.float32)
 
 
@@ -374,3 +374,26 @@ def test_the_erase_gate_adds_to_an_impression_without_wiping_it():
         assert torch.allclose(write(agent, first), write(static, first), atol=1e-6)
         agent.write_head.erase.bias.fill_(-30.0)
         assert torch.allclose(write(agent, first), 2 * first, atol=1e-6)
+
+
+def test_whitened_keys_overlap_less_and_are_rebuilt_on_load(tmp_path):
+    from dragonfly.npc.model import whitener
+
+    torch.manual_seed(0)
+    table = torch.randn(500, 32) * torch.linspace(0.1, 3, 32) + 2.0  # a shared offset and a few strong directions
+    mean, root = whitener(table)
+
+    def overlap(x):
+        x = torch.nn.functional.normalize(x, dim=-1)
+        return (x @ x.T)[~torch.eye(len(x), dtype=torch.bool)].square().mean().sqrt()
+
+    assert overlap((table - mean) @ root) < 0.5 * overlap(table)
+    agent = tiny_agent(key_whiten=True)
+    assert not any(k.startswith("key_") for k in agent.heads_state_dict())
+    ids, mask, last, cand = batch()
+    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
+    with torch.no_grad():
+        a = agent.step(ids, mask, last, cand, s, W0)[1]
+        b = tiny_agent(key_whiten=True).step(ids, mask, last, cand, s, W0)[1]
+        c = tiny_agent().step(ids, mask, last, cand, s, W0)[1]
+    assert torch.equal(a, b) and not torch.allclose(a, c)

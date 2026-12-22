@@ -142,6 +142,7 @@ def main():
     ap.add_argument("--key_layer", type=int, default=-1,
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
+    ap.add_argument("--key_whiten", action="store_true", help="static key from whitened embeddings (names overlap less)")
     ap.add_argument("--erase_gate", action="store_true",
                     help="the sentence sets how much of the old impression a write wipes (hearsay should add, not wipe)")
     ap.add_argument("--value_pool", action="store_true",
@@ -180,7 +181,7 @@ def main():
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     key_layer=args.key_layer, key_dim=args.key_dim, gate_rank=args.gate_rank, value_pool=args.value_pool,
-                    erase_gate=args.erase_gate)
+                    erase_gate=args.erase_gate, key_whiten=args.key_whiten)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:

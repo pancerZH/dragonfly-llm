@@ -3,6 +3,8 @@
 The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only these train:
   - `W_fast ∈ R^(d × k)`, read at the embedding layer with the token's own embedding as key:
         `x <- x + (u @ W_t) @ V_concept`,  `u = normalize(x0)`
+    or, with `key_whiten`, `u = normalize((x0 - mean) C^(-1/2))` with the mean and covariance of the vocabulary's
+    embeddings: raw name embeddings share directions, so in a village everyone's deeds leak a little onto everyone.
   - a causal write head at `split_layer`. A causal LM's token cannot see the words after it,
     so the written value comes from the sentence's last token; key and gate stay per token:
         `v = v_raw(h_last) / sqrt(1 + ||v_raw||^2)`
@@ -48,6 +50,7 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    key_whiten: bool = False  # static key from whitened embeddings: names overlap less
     erase_gate: bool = False  # the sentence sets how much of the old impression a write wipes
     value_pool: bool = False  # the written value also reads an attention pool over the sentence
     gate_rank: int = 0  # > 0: the write gate gets a pointer term of this rank
@@ -131,6 +134,19 @@ class NormedStateMatrix(nn.Module):
         return (h.float() + torch.einsum("bmtr,mdr->btd", proj, self.L)).to(h.dtype)
 
 
+@torch.no_grad()
+def whitener(table, ridge=0.1):
+    """Mean and C^(-1/2) of an embedding table's rows; the ridge (times the mean eigenvalue) keeps rare directions small."""
+    if torch.cuda.is_available():
+        table = table.cuda()
+    x = table.float()
+    mean = x.mean(0)
+    x = x - mean
+    val, vec = torch.linalg.eigh(x.T @ x / len(x))
+    root = (vec * (val.clamp_min(0) + ridge * val.mean()).rsqrt()) @ vec.T
+    return mean.cpu(), root.cpu()
+
+
 def _torch_causal_conv1d_fn(hidden_states, weight, bias=None, activation=None, **kwargs):
     """Depthwise causal conv (B, C, T) -> (B, C, T): the plain-torch path the hub kernels fall back to."""
     T, k = hidden_states.size(-1), weight.size(-1)
@@ -183,6 +199,11 @@ class NPCAgent(nn.Module):
             assert cfg.key_layer == cfg.split_layer, "the contextual key is taken where the write happens"
             self.key_proj = nn.Linear(d, cfg.key_dim, bias=False)
             nn.init.normal_(self.key_proj.weight, std=d**-0.5)
+        if cfg.key_whiten:  # from the frozen embeddings alone, so it is rebuilt on load and not saved
+            assert not self.contextual, "key_whiten is for the static key"
+            mean, root = whitener(self.lm.get_input_embeddings().weight)
+            self.register_buffer("key_mean", mean, persistent=False)
+            self.register_buffer("key_root", root, persistent=False)
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
         if cfg.style_layer >= 0:
@@ -230,7 +251,10 @@ class NPCAgent(nn.Module):
         alone (the read happens at the split layer) and u, uW are None."""
         if self.contextual:
             return x0, None, None
-        u = F.normalize(x0.float(), dim=-1, eps=1e-6)
+        k = x0.float()
+        if self.cfg.key_whiten:
+            k = (k - self.key_mean) @ self.key_root
+        u = F.normalize(k, dim=-1, eps=1e-6)
         uW = torch.bmm(u, W)
         read = uW @ self.v_concept * self.read_scale
         if read_keep is not None:
