@@ -9,7 +9,7 @@ pytest.importorskip("transformers")
 
 from dragonfly.npc import village as V  # noqa: E402
 from dragonfly.npc import village_check as C  # noqa: E402
-from dragonfly.npc.stance import LINES, STATES, read_stances, state_of  # noqa: E402
+from dragonfly.npc.stance import STATES, read_stances, state_of  # noqa: E402
 from test_npc import tiny_pool  # noqa: E402
 
 
@@ -54,10 +54,6 @@ def test_the_check_runs_end_to_end_and_leaves_no_test_npcs_behind(monkeypatch):
     people, ticks, acts = C.make_village(rng, 4, 2)
     res = C.life(pool, people, ticks, acts)
     assert sum(sum(r.values()) for r in res["table"].values()) == 2 * 4 * 3 and set(res["recall"]) == set(STATES)
-    assert 0 <= C.told(pool, rng, C.seen, 6)["other_stays_stranger"] <= 1
+    assert 0 <= C.told(pool, rng, lambda r, kind, n, m: f" {n} hit {m}.", 6)["other_stays_stranger"] <= 1
     assert set(pool.W) == set(people)
     assert set(C.speed(pool, people, ticks[0], reps=1)) == {"tick_ms", "table_ms"}
-
-
-def test_seen_deeds_name_both_people():
-    assert all("{n}" in s and "{m}" in s for k in V.KINDS for s in C.SEEN[k]) and len(LINES) > 1

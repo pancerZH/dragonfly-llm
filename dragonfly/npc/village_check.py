@@ -3,9 +3,9 @@
   life      12 NPCs, each with its own memory, live --days of 25 sentences. What one does to another is lived by
             the other. Each deals with a few neighbours and only hears the names of the rest. Every evening the
             whole table (who makes what of whom, stance.py) is compared with the rule the model was trained on.
-  told      one sentence into an empty memory: hearsay (--bank) and deeds seen done to someone else. The stance
-            should go to the person it is about, and the other person in the sentence should stay a stranger.
-            Models before the hearsay training are at chance here; these sentences are kept out of the life.
+  told      (--bank) one sentence into an empty memory: hearsay, and a deed seen done to someone else, in both
+            word orders. The stance should go to the person it is about, and the other person in the sentence should
+            stay a stranger. Models not trained on these are at chance here, so the life leaves them out.
   speed     one tick of the village (everyone lives a sentence, everyone decides) and one full table.
 
 Passes when every state of the life is read right at least 85% of the time, a tick takes at most 100 ms and a
@@ -30,19 +30,6 @@ SP = "test"
 PER_DAY, P_DEED, P_MENTION, P_CHANGE = 25, 0.15, 0.2, 0.15
 NEIGHBOURS = 7  # of the 11 others; the rest stay strangers
 PASS = {"recall": 0.85, "tick_ms": 100, "table_ms": 500}
-
-# {n} does it to {m}; you only look on. Active and passive, so the doer is not always the first name.
-SEEN = {
-    "kind": ["You see {n} carry {m}'s bags up the hill.", "In the square, {n} gives {m} a loaf of bread.",
-             "You watch {n} pull {m} out of the river.", "{m} is helped up by {n} after a fall.",
-             "At the well, {m} is given a warm coat by {n}."],
-    "cheat": ["You see {n} steal coins from {m}'s purse.", "At the market, {n} sells {m} a fake ring.",
-              "You watch {n} swap {m}'s good boots for old ones.", "{m} is cheated at cards by {n}.",
-              "In the tavern, {m} is lied to by {n} about the price."],
-    "violent": ["You see {n} punch {m} in the square.", "At the well, {n} beats {m} with a stick.",
-                "You watch {n} throw a rock at {m}.", "{m} is kicked to the ground by {n}.",
-                "On the bridge, {m} is stabbed by {n}."],
-}
 
 
 def make_village(rng, n_people, days):
@@ -112,10 +99,6 @@ def told(pool, rng, make, n_lives):
     return {"about": recall(table), "other_stays_stranger": round(sum(x["state"] == "stranger" for x in other) / n_lives, 3)}
 
 
-def seen(rng, kind, n, m):
-    return " " + rng.choice(SEEN[kind]).format(n=n, m=m)
-
-
 def speed(pool, people, tick, reps=20):
     pairs = [(n, m) for n in people for m in people if n != m]
     meet = {n: (f" {people[i - 1]} walks up to you. You", V.CANDS["meet"]) for i, n in enumerate(people)}
@@ -139,7 +122,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--bank", help="bank.py's file: adds the hearsay test")
+    ap.add_argument("--bank", help="bank.py's file: adds the hearsay and witness tests")
     ap.add_argument("--people", type=int, default=12)
     ap.add_argument("--days", type=int, default=20)
     ap.add_argument("--n", type=int, default=240, help="lives per 'told' test")
@@ -153,10 +136,13 @@ def main():
     pool = NPCPool.load(args.ckpt, args.device)
     people, ticks, acts = make_village(rng, args.people, args.days)
     res = {"ckpt": args.ckpt, "args": vars(args), "life": life(pool, people, ticks, acts)}
-    res["seen"] = told(pool, rng, seen, args.n)
     if args.bank:
         V.load_bank(args.bank)
         res["hearsay"] = told(pool, rng, lambda r, kind, n, m: V.heard(r, SP, n, kind, teller=m).text, args.n)
+        if V.WITNESS_TEXTS:  # a bank written before witnessed deeds has none
+            for order, first in (("doer first", False), ("other first", True)):
+                res[f"seen, {order}"] = told(
+                    pool, rng, lambda r, kind, n, m, first=first: V.seen(r, SP, n, kind, m, other_first=first).text, args.n)
     res["speed"] = speed(pool, people, ticks[0])  # last: it writes to the memories
     if args.device == "cuda":
         res["speed"]["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
