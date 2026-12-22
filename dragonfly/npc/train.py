@@ -202,6 +202,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log_every", type=int, default=50)
     ap.add_argument("--save", required=True)
+    ap.add_argument("--save_every", type=int, default=500, help="also save the heads every so many steps")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -260,6 +261,7 @@ def main():
     assert not lp or len(lp["windows"][0]) >= args.steps * args.accum, "the long pool has too few windows"
     W_long = agent.init_W(n_long, dev) if n_long else None
     win = 0
+    Path(args.save).parent.mkdir(parents=True, exist_ok=True)
     log, t0 = [], time.time()
     for it in range(args.steps):
         opt.zero_grad(set_to_none=True)
@@ -330,7 +332,8 @@ def main():
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
             log.append(row)
             print(json.dumps(row), flush=True)
-    Path(args.save).parent.mkdir(parents=True, exist_ok=True)
+        if args.save_every and it and it % args.save_every == 0:
+            agent.save(args.save, {"args": vars(args), "log": log, "it": it})
     agent.save(args.save, {"args": vars(args), "log": log})
 
 

@@ -9,6 +9,7 @@
 set -e
 SEED=$1; NAME=${2:-m1-s$1}
 mkdir -p ckpt runs/npc
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 T="uv run --group llm python -m dragonfly.npc.train --model LiquidAI/LFM3-1.7B-Base --split_layer 10 --concept_dim 8
    --state_channels 4 --min_cast 1 --drive_dropout 0.2 --lm_kl 0.3 --lm_kl_ref memory --seed $SEED --label_rule 0.5,2,0.5
    --key_code --write_blind --gate_rank 64 --erase_gate 8 --value_pool --route 0.3"
@@ -21,6 +22,6 @@ if sum(ce) / len(ce) > 0.25:
     sys.exit(f"stage 1 did not learn: cross-entropy {sum(ce) / len(ce):.2f} over the last steps (expected under 0.1)")
 EOF
 $T --lr 7e-4 --steps 8000 --write_cost_delay 0 --write_cost_ramp 1 --init ckpt/npc-$NAME-stage1.pt \
-   --long_rows 8 --turns 0.3 --ref_forms 0.3,0.3,0.15,0.15,0.15 \
+   --batch_size 14 --long_rows 7 --turns 0.3 --ref_forms 0.3,0.3,0.15,0.15,0.15 \
    --bank data/npc/bank.json,0.25,0.2 --reworded data/npc/reworded-bank-train.json,0.5 \
    --save ckpt/npc-$NAME.pt > runs/npc/$NAME.log 2>&1
