@@ -30,6 +30,8 @@ def make(args):
     wait_ready()
     rng = random.Random(7)
     names, items = V.TRAIN_NAMES if args.split == "train" else V.TEST_NAMES, []
+    if args.bank:
+        V.load_bank(args.bank)
     for _ in range(args.n):
         n, k = rng.choice(names), rng.choice(V.KINDS)
         items.append({"name": n, "kind": k, "text": V.ev(rng, args.split, n, k).text})
@@ -80,7 +82,9 @@ def evaluate(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", help="write reworded held-out events here (needs the chat server)")
-    ap.add_argument("--split", default=SP, choices=("train", SP), help="--make: whose names and deeds")
+    ap.add_argument("--split", default=SP, choices=("train", SP, "bank"),
+                    help="--make: whose names and deeds (bank: bank.py's test deeds)")
+    ap.add_argument("--bank", help="bank.py's file")
     ap.add_argument("--n", type=int, default=600)
     ap.add_argument("--ckpt")
     ap.add_argument("--events", default="runs/npc/paraphrase-events.json")

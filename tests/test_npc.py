@@ -318,3 +318,20 @@ def test_the_pooled_value_starts_as_the_last_token_value_and_ignores_padding():
         h[1, 2] = 7.0
         W3, _ = agent.write_head.write(h, u, mask.float(), last, W0)
     assert torch.allclose(W1, W2) and not torch.allclose(W2[1], W3[1])
+
+
+def test_hearsay_names_the_right_person_and_weighs_less_than_a_deed(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    monkeypatch.setattr(V, "HEARSAY_TEXTS", {"train": {"cheat": [" Sam lies.", " Mara says Sam lies."]}})
+    rng = random.Random(0)
+    assert V.heard(rng, "train", "Leo", "cheat").text == " Leo lies."
+    assert V.heard(rng, "train", "Mara", "cheat", "Sam").text == " Sam says Mara lies."
+    for rule in ((0.0, 1.0, 0.0), (0.5, 2.0, 0.5)):
+        for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), rule):
+            monkeypatch.setattr(V, name, v)
+        assert V.attitude(["~cheat"]) == "cheat" and V.attitude(["~violent"]) == "violent"  # all you know
+        assert V.attitude(["kind", "~cheat"]) == "kind"  # your own experience beats a rumour
+        assert V.attitude(["~violent", "kind"]) == "kind"

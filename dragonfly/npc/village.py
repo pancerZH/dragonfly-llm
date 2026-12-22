@@ -234,7 +234,7 @@ def _t(rng, table, split):
 
 
 def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
-    text = " " + rng.choice(PREFIX[split]) + f"{n} {rng.choice(ACTIONS[kind][split])}."
+    text = " " + rng.choice(PREFIX.get(split, PREFIX["test"])) + f"{n} {rng.choice(ACTIONS[kind][split])}."
     return Step(text, "event", s, name=n, tag=kind)
 
 
@@ -288,6 +288,28 @@ def load_reworded(path, share):
     REWORDED_SHARE = share
 
 
+# Hearsay (bank.py): {split: {kind: [" ... Sam ... Mara ..."]}}; Sam is the person talked about, Mara the teller, if any.
+# It is recorded as "~kind" and weighs less than what a person did to you. HEARSAY is its share of the events.
+HEARSAY_TEXTS: dict[str, dict[str, list[str]]] = {}
+HEARSAY = 0.0
+
+
+def load_bank(path):
+    """bank.py's file: its training deeds join the hand-written ones, its test deeds become the split "bank"."""
+    bank = json.load(open(path))
+    for k in KINDS:
+        ACTIONS[k]["train"] += [a for a in bank["deeds"]["train"][k] if a not in ACTIONS[k]["train"]]
+        ACTIONS[k]["bank"] = bank["deeds"]["test"][k]
+    HEARSAY_TEXTS.update(bank["hearsay"])
+
+
+def heard(rng, split, n, kind, teller=None, s=(0.0, 0.0, 0.0)):
+    """You hear what n is like, from nobody in particular or from `teller`, about whom it says nothing."""
+    text = rng.choice([t for t in HEARSAY_TEXTS[split][kind] if ("Mara" in t) == (teller is not None)])
+    text = re.sub(r"\bMara\b", "{m}", re.sub(r"\bSam\b", "{n}", text))  # both at once: either name may be "Sam"
+    return Step(text.replace("{n}", n).replace("{m}", teller or ""), "event", s, name=n, tag=kind)
+
+
 def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
     """n's deed told by n's trade, after a sentence that gives n's and other's trades in either order."""
     (jn, jo), pair = rng.sample(JOBS[split], 2), [n, other]
@@ -302,6 +324,10 @@ def deed(rng, split, n, kind, acts, s, cast=()):
     """An event: n's deed (recorded in acts), told plainly, with a pronoun or by trade, or done by n's relative
     (not recorded)."""
     # no draw when off: older runs' lives stay the same
+    if HEARSAY > 0 and rng.random() < HEARSAY:
+        acts.setdefault(n, []).append("~" + kind)
+        others = [o for o in cast if o != n]
+        return heard(rng, split, n, kind, rng.choice(others) if others and rng.random() < 0.5 else None, s)
     r = rng.random() if PRONOUN_DEEDS + KIN_DEEDS + TRADE_DEEDS > 0 else 1.0
     if r < KIN_DEEDS:
         text = f" {n}'s {rng.choice(KIN)} {rng.choice(ACTIONS[kind][split])}."
@@ -382,17 +408,23 @@ MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own
 # Else each act weighs LABEL_DECAY ** (that person's later acts), violence VIOLENT_WEIGHT times: flee when
 # violence leads and outweighs the good by the factor 1 + MIXED_MARGIN, greet when the good leads and
 # outweighs the rest so, and avoid otherwise (a cheat, or a mixed record).
+# Hearsay ("~kind") weighs HEARSAY_WEIGHT of a deed; it fades with anything later, but does not make a person's own
+# deeds fade. With LABEL_DECAY 0 it counts only for someone who has done nothing to you.
 LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN = 0.0, 1.0, 0.0
+HEARSAY_WEIGHT = 0.5
 
 
 def attitude(acts):
     """'kind' | 'cheat' | 'violent' for a person's acts (oldest first); None for none."""
     if not acts:
         return None
+    if LABEL_DECAY == 0 and any(k[0] != "~" for k in acts):
+        acts = [k for k in acts if k[0] != "~"]
     s = dict.fromkeys(KINDS, 0.0)
     for j, k in enumerate(acts):
-        age = len(acts) - 1 - j
-        w = (LABEL_DECAY ** age) if LABEL_DECAY > 0 else float(age == 0)
+        told, k = k[0] == "~", k.lstrip("~")
+        age = sum(told or x[0] != "~" for x in acts[j + 1:])
+        w = ((LABEL_DECAY ** age) if LABEL_DECAY > 0 else float(age == 0)) * (HEARSAY_WEIGHT if told else 1.0)
         s[k] += w * (VIOLENT_WEIGHT if k == "violent" else 1.0)
     top = max(reversed(KINDS), key=s.get)  # a tie goes to the more dangerous reading
     m = 1 + MIXED_MARGIN
