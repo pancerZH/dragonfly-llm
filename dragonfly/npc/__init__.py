@@ -9,6 +9,8 @@
     crowd        many agents over a long life against ICL / summary baselines;  icl_prompt: the trained-prompt baseline
     base_check   wiring and cost checks for a new base;  base_probe: linear probe of person type by depth
     open_gen     zero-shot open generation, judged against no-memory / in-context / summary baselines
+    runtime      game-facing pool of NPCs (observe, choose, say);  stance: what an NPC makes of someone, from its memory
+    village_check  step 0 of the village demo: people acting on each other, headless
     report       one summary per run from the result files in runs/npc
     demo         free-text continuation from a trained NPC
 """
