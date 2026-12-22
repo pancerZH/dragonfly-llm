@@ -17,6 +17,7 @@ from dragonfly.core import metabolic_write_weight
 from dragonfly.npc import village as world
 from dragonfly.npc.distill import distill_loss, seq_distill_loss
 from dragonfly.npc.model import NPCAgent, NPCConfig
+from dragonfly.npc.store import NOTHING, record_type
 
 QUIET = ("neutral", "distract")
 LIVED = ("event", *QUIET)  # the other steps are decisions
@@ -43,6 +44,7 @@ class Encoder:
             "label": torch.tensor([s.label for s in steps], device=self.device),
             "quiet": torch.tensor([s.kind in QUIET for s in steps], device=self.device),
             "live": torch.tensor([s.kind in LIVED for s in steps], device=self.device),
+            "record": torch.tensor([record_type(getattr(s, "record", "")) for s in steps], device=self.device),
             "tags": [getattr(s, "tag", "") or s.kind for s in steps],
         }
 
@@ -69,14 +71,28 @@ def route_loss(g, doer):
     return -((g * doer).sum(1) + 1e-3).clamp_max(1.0).log().mean()
 
 
-def make_tokenizer(name):
+def make_tokenizer(cfg):
+    """The base's tokenizer for an NPCConfig (or a bare model name); with cfg.bos every sentence begins with the start token."""
     from transformers import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(name)
+    name, bos = (cfg, False) if isinstance(cfg, str) else (cfg.model_name, cfg.bos)
+    tok = AutoTokenizer.from_pretrained(name, **({"add_bos_token": True} if bos else {}))
+    assert not bos or tok(" a")["input_ids"][0] == tok.bos_token_id, f"{name}: the tokenizer does not add its start token"
     tok.padding_side = "right"
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     return tok
+
+
+def type_loss(types, b, doer):
+    """exact_store: read each lived sentence right. Three losses: whose name (the attention's share on it), where the
+    news comes from, and what it was ("nothing" included)."""
+    who, source, kind = types
+    some, live = b["record"][:, 1] < NOTHING, b["live"]
+    zero = who.sum() * 0.0
+    name = -(who.log_softmax(1) + (doer + 1e-9).log())[some].logsumexp(1).mean() if some.any() else zero
+    src = F.cross_entropy(source[some], b["record"][some, 0]) if some.any() else zero
+    return torch.stack([name, src, F.cross_entropy(kind[live], b["record"][live, 1]) if live.any() else zero])
 
 
 def writes(agent, b):
@@ -118,9 +134,13 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_re
         for t in range(K):
             b = enc.batch([life.steps[t] for life in lives])
             logits, W_next, g_raw, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W,
-                                                  write and writes(agent, b), return_hidden=True)
+                                                  write and writes(agent, b), return_hidden=True,
+                                                  record=b["record"] if route and agent.cfg.exact_store else None)
             if route:
-                b["route"] = route_loss(agent.last_g, enc.doer_mask([life.steps[t] for life in lives], b["ids"].size(1)))
+                doer = enc.doer_mask([life.steps[t] for life in lives], b["ids"].size(1))
+                if agent.cfg.exact_store:
+                    b["read"] = type_loss(agent.last_types, b, doer)
+                b["route"] = b["read"].sum() if agent.cfg.exact_store else route_loss(agent.last_g, doer)
             logits = logits.masked_fill(~b["cand_mask"], -1e9)
             dW = (W_next - W).flatten(1).norm(dim=1)
             out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW, lm_kl(agent, b, h, W if kl_ref == "memory" else None) if kl else None))
@@ -155,7 +175,7 @@ def main():
                     help="share of trades with a known person under strong hunger (memory must veto it)")
     ap.add_argument("--no_compile", action="store_true", help="eager base model (compiling is 1.5-2.8x faster on Qwen3; on Qwen3.5 it mainly saves memory for bigger batches)")
     ap.add_argument("--gate_lr_mult", type=float, default=1.0,
-                    help="lr multiplier for the write gate: at full lr Adam can drive it shut in ~50 steps, for good")
+                    help="lr multiplier for the write gate (with --exact_store the whole write head): at full lr Adam can drive it shut in ~50 steps, for good")
     ap.add_argument("--distill", type=float, default=0.0,
                     help="weight of open-text distillation from a summary-reading teacher (distill.py)")
     ap.add_argument("--distill_delay", type=int, default=0,
@@ -177,6 +197,11 @@ def main():
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
     ap.add_argument("--route", type=float, default=0.0, help="weight of route_loss: teach directly to write events down, at the right name")
+    ap.add_argument("--bos", action="store_true", help="begin every sentence with the base's start token, as in its pretraining")
+    ap.add_argument("--exact_store", action="store_true", help="fixed numbers per person, changed by a formula (store.py); "
+                                                              "--route then weighs reading each sentence's type and person")
+    ap.add_argument("--read_hidden", type=int, default=0, help="width of a small network between impression and V_concept")
+    ap.add_argument("--code_dim", type=int, default=0, help="length of the --key_code codes (0 = the model's width)")
     ap.add_argument("--write_blind", action="store_true", help="events are written without reading memory, decisions "
                                                               "read without writing")
     ap.add_argument("--key_code", action="store_true", help="static key = a random code per word (names do not overlap)")
@@ -225,7 +250,8 @@ def main():
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     key_layer=args.key_layer, key_dim=args.key_dim, gate_rank=args.gate_rank, value_pool=args.value_pool,
                     erase_gate=args.erase_gate, key_whiten=args.key_whiten,
-                    key_code=args.key_code, write_blind=args.write_blind)
+                    key_code=args.key_code, write_blind=args.write_blind,
+                    exact_store=args.exact_store, read_hidden=args.read_hidden, code_dim=args.code_dim, bos=args.bos)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:
@@ -239,12 +265,13 @@ def main():
             if hasattr(modeling, fn):
                 setattr(modeling, fn, torch.compiler.disable(getattr(modeling, fn)))
         agent.body.compile(dynamic=True)
-    enc = Encoder(make_tokenizer(args.model), dev, world.CANDS)
+    enc = Encoder(make_tokenizer(cfg), dev, world.CANDS)
     if args.train_only:
         for n, p in agent.named_parameters():
             p.requires_grad_(not n.startswith("lm.") and n.startswith(tuple(args.train_only.split(","))))
     named = [(n, p) for n, p in agent.named_parameters() if p.requires_grad]
-    gate = [p for n, p in named if n.startswith(("write_head.gate_tok.", "write_head.gate_sent."))]
+    gate = [p for n, p in named if n.startswith("write_head." if args.exact_store else
+                                                ("write_head.gate_tok.", "write_head.gate_sent."))]
     rest = [p for n, p in named if all(p is not q for q in gate)]
     groups = [{"params": rest}] + ([{"params": gate, "lr": args.lr * args.gate_lr_mult}] if gate else [])
     opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=0.0)
@@ -323,13 +350,16 @@ def main():
             rt = sum(b["route"] for _, b, *_ in out) / len(out) if args.route > 0 else torch.zeros(())
             loss = ce + args.route * rt + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + w_d * dist
             (loss / args.accum).backward()
-        torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0)
+        for ps in ([rest, gate] if args.exact_store else [[p for _, p in named]]):  # reading sentences is its own task
+            torch.nn.utils.clip_grad_norm_(ps, 1.0)
         opt.step(); sched.step()
         if it % args.log_every == 0 or it == args.steps - 1:
             row = {"it": it, "ce": round(float(ce.detach()), 4),
                    "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
                    "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4), "distill": round(float(dist), 4), "route": round(float(rt), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
+            if args.exact_store and args.route > 0:  # per lived sentence: whose name, what source, what kind
+                row["read"] = [round(float(x), 3) for x in sum(b["read"].detach() for _, b, *_ in out) / len(out)]
             log.append(row)
             print(json.dumps(row), flush=True)
         if args.save_every and it and it % args.save_every == 0:

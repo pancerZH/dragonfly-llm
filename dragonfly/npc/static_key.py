@@ -202,7 +202,7 @@ def main():
     ap.add_argument("--out")
     args = ap.parse_args()
     agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     if args.bank:
         V.load_bank(args.bank)
     res = {}

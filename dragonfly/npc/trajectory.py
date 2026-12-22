@@ -187,7 +187,7 @@ def main():
     ap.add_argument("--out")
     args = ap.parse_args()
     agent, _ = NPCAgent.load(args.ckpt, "cuda")
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     streams, _ = make_crowd(random.Random(args.seed), args.agents, args.T, args.P, 500, 0.1, 0.2, 0.15, 4)
     rows = record(agent, enc, streams, args.every)
     res = {"ckpt": args.ckpt, "args": vars(args), "steps": step_moves(rows), "flips": flips(rows),

@@ -52,7 +52,7 @@ def main():
     agent, _ = NPCAgent.load(args.ckpt, dev)
     for p in agent.parameters():
         p.requires_grad_(False)
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), dev, V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), dev, V.CANDS)
     emb = agent.lm.get_input_embeddings().weight
     prefix = torch.nn.Parameter(emb[torch.randint(0, emb.size(0), (args.n_prefix,))].detach().float().clone())
     opt = torch.optim.AdamW([prefix], lr=args.lr, weight_decay=0.0)

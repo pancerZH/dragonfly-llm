@@ -196,7 +196,7 @@ def main():
     for k in V.KINDS:
         V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
     agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     rng = random.Random(args.seed)
     n = args.n
     sets = {

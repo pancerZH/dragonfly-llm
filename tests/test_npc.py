@@ -6,15 +6,17 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=0, key_whiten=False, key_code=False, write_blind=False):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=0, key_whiten=False, key_code=False, write_blind=False,
+               exact_store=False, concept_dim=4, code_dim=0, read_hidden=0):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
     torch.manual_seed(0)
     lm = transformers.Qwen3ForCausalLM(cfg)
-    return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
+    return NPCAgent(NPCConfig(split_layer=1, concept_dim=concept_dim, state_dim=3, key_layer=key_layer, key_dim=16,
                               gate_rank=gate_rank, value_pool=value_pool,
-                              erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code, write_blind=write_blind), lm=lm,
+                              erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code, write_blind=write_blind,
+                              exact_store=exact_store, code_dim=code_dim, read_hidden=read_hidden), lm=lm,
                     dtype=torch.float32)
 
 
@@ -188,14 +190,16 @@ def tiny_pool(**key):
 
     agent = tiny_agent(**key)
     agent.cfg.style_layer = 1
-    agent.v_style = torch.nn.Parameter(torch.randn(4, 32) * 0.5)
+    agent.v_style = torch.nn.Parameter(torch.randn(agent.cfg.concept_dim, 32) * 0.5)
     agent.body.layers[1].register_forward_hook(agent._style_hook)
     with torch.no_grad():
         agent.v_concept.mul_(20)
     return NPCPool(agent.eval(), CharTok())
 
 
-@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=4, write_blind=True)])
+@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=4, write_blind=True),
+                                 dict(exact_store=True, key_code=True, write_blind=True, concept_dim=8, code_dim=64,
+                                      read_hidden=16)])
 def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key):
     pool = tiny_pool(**key)
     for n in ("a", "b"):
@@ -510,3 +514,96 @@ def test_one_erase_number_per_dimension_can_keep_deeds_and_fade_hearsay():
         added = agent.write_head.write(h, u, mask.float(), last, torch.zeros_like(old))[0]
         new = agent.write_head.write(h, u, mask.float(), last, old)[0]
     assert torch.allclose((new - added)[..., :2], old[..., :2], atol=1e-5) and not torch.allclose((new - added)[..., 2:], old[..., 2:], atol=1e-2)
+
+def test_the_exact_store_is_the_stance_rule_for_any_history(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+    from dragonfly.npc.store import KINDS, NOTHING, ExactWriteHead, record_type
+
+    assert KINDS == V.KINDS
+    assert record_type("cheat") == (0, 1) and record_type("~kind") == (1, 0) and record_type("^violent") == (2, 2)
+    assert record_type("") == (0, NOTHING)
+    for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), (0.5, 2.0, 0.5)):
+        monkeypatch.setattr(V, name, v)
+    head, rng = ExactWriteHead(32, 8), random.Random(0)
+    records = [s + k for s in ("", "~", "^") for k in KINDS] + [""]
+    hist = [[rng.choice(records) for _ in range(6)] for _ in range(300)]
+    r = torch.zeros(300, 8)
+    for t in range(6):
+        src, kind = torch.tensor([record_type(h[t]) for h in hist]).unbind(-1)
+        add, forget = head.change(src, kind, torch.zeros(300, 2))
+        r = r - forget * r + add
+    weight = torch.tensor([1.0, 1.0, 2.0])
+    total = (r[:, :3] + V.SECONDHAND["^"] * r[:, 3:6]) * weight  # heard / seen is `heard`; the weights sit in the read
+    for h, (k, c, v) in zip(hist, total.tolist()):
+        acts = [a for a in h if a]
+        if not acts:
+            assert k == c == v == 0
+            continue
+        top, e = max(k, c, v), 1e-5  # ties go to the more dangerous reading, as in village.attitude
+        want = ("violent" if v >= top - e and v >= 1.5 * k - e else
+                "kind" if v < top - e and c < top - e and k >= 1.5 * max(c, v) - e else "cheat")
+        assert V.attitude(acts) == want, (acts, k, c, v)
+
+
+def test_exact_store_writes_the_true_type_at_the_pointed_word_and_nothing_for_small_talk():
+    kw = dict(exact_store=True, key_code=True, write_blind=True, concept_dim=8, code_dim=256, read_hidden=16)
+    agent = tiny_agent(**kw)
+    ids, mask, last, cand = batch()
+    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
+    assert W0.shape == (3, 256, 8)
+    record = torch.tensor([[0, 2], [1, 0], [0, 3]])  # a violent deed, a kind rumour, nothing
+    with torch.no_grad():
+        agent.write_head.gate_tok.weight.normal_(std=3.0)  # points clearly at one word
+        _, W, g = agent.step(ids, mask, last, cand, s, W0, record=record)
+        at = g.argmax(1)
+        r = torch.stack([agent.static_key(ids, None)[i, at[i]] @ W[i] for i in range(3)])
+        assert torch.allclose(g[:2].amax(1), torch.ones(2)) and g[2].abs().sum() == 0 and torch.equal(W[2], W0[2])
+        assert r[0, 2] > 0.8 and r[1, 3] > 0.8 * 5 / 7 and r[0, [0, 1, 3, 4, 5]].abs().max() < 1e-5
+        read, _, _ = agent.step(ids, mask, last, cand, s, W0, write=False)
+        base = agent.lm.model(input_ids=ids, attention_mask=mask).last_hidden_state[torch.arange(3), last]
+    assert torch.equal(read, torch.einsum("bd,bcd->bc", base, agent.lm.get_output_embeddings().weight[cand]))  # W = 0: the plain LM
+
+
+def test_type_loss_teaches_name_source_and_kind():
+    from dragonfly.npc.train import type_loss
+
+    b = {"live": torch.tensor([True, True, False]), "record": torch.tensor([[1, 0], [0, 3], [0, 3]])}
+    doer = torch.tensor([[0.0, 1, 0], [0, 0, 0], [0, 0, 0]])
+    who = torch.tensor([[0.0, 9, 0], [0, 0, 0], [0, 0, 0]])
+    source, kind = torch.tensor([[0.0, 9, 0]] * 3), torch.tensor([[9.0, 0, 0, 0], [0, 0, 0, 9], [0, 9, 0, 0]])
+    assert type_loss((who, source, kind), b, doer).max() < 0.01  # the third row decides: it is not asked
+    for i, wrong in enumerate(((who.roll(1, 1), source, kind), (who, source.roll(1, 1), kind), (who, source, kind.roll(1, 1)))):
+        assert type_loss(wrong, b, doer).argmax() == i and type_loss(wrong, b, doer)[i] > 4
+
+
+def test_every_event_says_what_goes_on_whose_record(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    texts = {"train": {k: [f" Sam {k} Mara.", f" Sam {k}."] for k in V.KINDS}}
+    monkeypatch.setattr(V, "HEARSAY_TEXTS", texts)
+    monkeypatch.setattr(V, "WITNESS_TEXTS", {"train": {k: [f" Sam {k} Mara."] for k in V.KINDS}})
+    for name in ("HEARSAY", "WITNESS", "PRONOUN_DEEDS", "KIN_DEEDS", "TRADE_DEEDS"):
+        monkeypatch.setattr(V, name, 0.2)
+    rng, acts, told, none = random.Random(0), {}, {}, 0
+    for _ in range(300):
+        st = V.deed(rng, "train", rng.choice(["Leo", "Ann"]), rng.choice(V.KINDS), acts, (0.0, 0.0, 0.0), ["Leo", "Ann"])
+        none += not st.record
+        if st.record:
+            told.setdefault(st.name, []).append(st.record)
+    assert told == acts and none > 10  # a relative's deed is nobody's record
+
+
+def test_a_name_that_opens_the_sentence_can_be_written_to():
+    from dragonfly.npc.store import ExactWriteHead
+
+    h, mask, last = torch.randn(1, 5, 32), torch.ones(1, 5), torch.tensor([4])
+    with torch.no_grad():
+        for skip in (0, 1):  # 1: the first token is the start token
+            head = ExactWriteHead(32, 8, skip=skip)
+            head.gate_tok.weight.copy_(h[:, skip] * 5)
+            who = head.read(h, mask, last)[0]
+            assert who.argmax(1).item() == skip and (who[0, :skip] < -1e3).all()

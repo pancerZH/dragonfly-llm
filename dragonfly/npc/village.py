@@ -220,6 +220,7 @@ class Step:
     cand: str = "meet"
     name: str | None = None
     tag: str = ""             # evaluation bucket, e.g. "meet:violent"
+    record: str = ""          # an event: what goes on `name`'s record ("cheat", "~cheat" heard, "^cheat" seen), if anything
 
 
 @dataclass
@@ -235,7 +236,7 @@ def _t(rng, table, split):
 
 def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
     text = " " + rng.choice(PREFIX.get(split, PREFIX["test"])) + f"{n} {rng.choice(ACTIONS[kind][split])}."
-    return Step(text, "event", s, name=n, tag=kind)
+    return Step(text, "event", s, name=n, tag=kind, record=kind)
 
 
 # Other ways to name a person or tell a deed (static_key.py holds the held-out ones), as shares, all off by default:
@@ -314,22 +315,22 @@ def load_bank(path):
 def heard(rng, split, n, kind, teller=None, s=(0.0, 0.0, 0.0)):
     """You hear what n is like, from nobody in particular or from `teller`, about whom it says nothing."""
     return _about(rng.choice([t for t in HEARSAY_TEXTS[split][kind] if ("Mara" in t) == (teller is not None)]),
-                  n, kind, teller, s)
+                  n, kind, teller, s, "~")
 
 
 def seen(rng, split, n, kind, other, s=(0.0, 0.0, 0.0), other_first=None):
     """You see n do something to `other`; other_first picks the word order ("Mara is punched by Sam"), None = any."""
     return _about(rng.choice([t for t in WITNESS_TEXTS[split][kind] if other_first in (None, mara_first(t))]),
-                  n, kind, other, s)
+                  n, kind, other, s, "^")
 
 
 def mara_first(t):
     return t.index("Mara") < t.index("Sam")
 
 
-def _about(text, n, kind, other, s):
+def _about(text, n, kind, other, s, source=""):
     text = re.sub(r"\bMara\b", "{m}", re.sub(r"\bSam\b", "{n}", text))  # both at once: either name may be "Sam"
-    return Step(text.replace("{n}", n).replace("{m}", other or ""), "event", s, name=n, tag=kind)
+    return Step(text.replace("{n}", n).replace("{m}", other or ""), "event", s, name=n, tag=kind, record=source + kind)
 
 
 def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
@@ -339,7 +340,7 @@ def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
     job = {n: jn, other: jo}
     text = (f" {pair[0]} is the {job[pair[0]]} and {pair[1]} is the {job[pair[1]]}."
             f" Today the {jn} {rng.choice(ACTIONS[kind][split])}.")
-    return Step(text, "event", s, name=n, tag=kind)
+    return Step(text, "event", s, name=n, tag=kind, record=kind)
 
 
 def deed(rng, split, n, kind, acts, s, cast=()):
@@ -361,11 +362,11 @@ def deed(rng, split, n, kind, acts, s, cast=()):
     acts.setdefault(n, []).append(kind)
     if r < KIN_DEEDS + PRONOUN_DEEDS:
         text = f" {n} came by {rng.choice(PLACES)}. Then {rng.choice(['he', 'she'])} {rng.choice(ACTIONS[kind][split])}."
-        return Step(text, "event", s, name=n, tag=kind)
+        return Step(text, "event", s, name=n, tag=kind, record=kind)
     if r < KIN_DEEDS + PRONOUN_DEEDS + TRADE_DEEDS and len(cast) > 1:
         return by_trade(rng, split, n, rng.choice([o for o in cast if o != n]), kind, s)
     if REWORDED_SHARE > 0 and rng.random() < REWORDED_SHARE:
-        return Step(rng.choice(REWORDED[kind]).replace("{n}", n), "event", s, name=n, tag=kind)
+        return Step(rng.choice(REWORDED[kind]).replace("{n}", n), "event", s, name=n, tag=kind, record=kind)
     return ev(rng, split, n, kind, s)
 
 

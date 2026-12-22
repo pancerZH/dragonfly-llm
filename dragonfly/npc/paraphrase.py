@@ -68,7 +68,7 @@ def evaluate(args):
     from dragonfly.npc.train import Encoder, make_tokenizer
 
     agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     items = json.load(open(args.events))
     rng = random.Random(11)
     lives = {"template": [], "reworded": []}

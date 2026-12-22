@@ -220,11 +220,11 @@ def main():
         V.TEST_NAMES = list(V.NAMES)
     dev = args.device
     agent, _ = NPCAgent.load(args.ckpt, dev)
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), dev, V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), dev, V.CANDS)
     streams, probes = make_crowd(random.Random(args.seed), args.agents, args.T, args.P, args.every, args.p_event,
                                  args.p_mention, args.p_change, args.k_known)
     res = {"ckpt": args.ckpt, "args": vars(args), "n_probes": len(probes),
-           "W_bytes_per_agent": agent.d_model * agent.cfg.concept_dim * 4}
+           "W_bytes_per_agent": agent.init_W(1, "cpu").numel() * 4}
     t0 = time.time()
     res["memory"] = report(probes, run_memory(agent, enc, streams, probes, dev))
     res["memory"]["sec"] = round(time.time() - t0, 1)

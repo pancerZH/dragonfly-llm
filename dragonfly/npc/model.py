@@ -21,6 +21,9 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
     from h_last, 1/2 at the start. One gate for both cannot treat a rumour right: written strongly enough to count
     when it is all the NPC knows, it also erases what that person did to the NPC. With one e per memory dimension
     (erase_gate = concept_dim) hearsay can fade earlier hearsay and leave deeds alone.
+    With `exact_store` none of these heads is used: the sentence is read for whose name, what source and what kind, and
+    the memory changes by a fixed formula (store.py). `read_hidden > 0` then puts a small network before `V_concept`
+    (`r + B (gelu(A r + b) - gelu(b))`, `B = 0` at the start): the stance rule is not linear in the numbers kept.
     With `write_blind` a sentence is either lived through (written, the memory not read) or decided on (read, nothing
     written). Reading while writing puts everyone's faint traces on every word, which in a big village shuts the gate
     on one event in five; and what is written then depends on the text alone.
@@ -57,7 +60,13 @@ class NPCConfig:
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
     write_blind: bool = False  # events are written without reading memory, decisions read without writing
+    bos: bool = False  # sentences begin with the base's start token (train.make_tokenizer); it reads them better so
+    exact_store: bool = False  # store.py: fixed numbers per person, changed by a formula (needs write_blind)
+    keep: float = 0.5  # exact_store: what is left of an older deed after a new one
+    heard: float = 5 / 7  # exact_store: size of hearsay next to something seen
+    read_hidden: int = 0  # > 0: a small network of this width between the impression and V_concept
     key_code: bool = False  # static key = a random code per word, unrelated between words
+    code_dim: int = 0  # key_code: length of the codes (0 = d_model); the longer, the less people blur into each other
     key_whiten: bool = False  # static key from whitened embeddings: names overlap less
     erase_gate: int = 0  # the sentence sets how much of the old impression a write wipes: 1 number, or concept_dim
     value_pool: bool = False  # the written value also reads an attention pool over the sentence
@@ -100,7 +109,7 @@ class CausalWriteHead(nn.Module):
         hf = F.rms_norm(h.float(), (self.d_model,))
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
         v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
-        if self.value_pool:  # the first token (BOS) carries outlier activations and no words: left out
+        if self.value_pool:  # the first token is left out (meant for a start token; LFM3 has none unless cfg.bos)
             words = mask.bool() & (torch.arange(mask.size(1), device=mask.device) > 0)
             att = self.pool_a(hf).squeeze(-1).masked_fill(~words, -1e4).softmax(dim=1)
             v_raw = v_raw + self.pool_v(torch.einsum("bt,btd->bd", att, hf))
@@ -211,7 +220,16 @@ class NPCAgent(nn.Module):
         d = getattr(self.lm.config, "text_config", self.lm.config).hidden_size
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
-        self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.value_pool, cfg.erase_gate)
+        if cfg.exact_store:
+            from dragonfly.npc.store import ExactWriteHead
+
+            assert cfg.write_blind and cfg.key_code, "the exact store assumes blind writes and unrelated keys"
+            self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank or 64, cfg.keep, cfg.heard, skip=int(cfg.bos))
+        else:
+            self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.value_pool, cfg.erase_gate)
+        if cfg.read_hidden > 0:
+            self.read_a = nn.Linear(cfg.concept_dim, cfg.read_hidden)
+            self.read_b = nn.Parameter(torch.zeros(cfg.read_hidden, cfg.concept_dim))
         self.state_matrix = NormedStateMatrix(
             d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
         )
@@ -233,7 +251,7 @@ class NPCAgent(nn.Module):
             V = self.lm.get_input_embeddings().weight.size(0)
             self.register_buffer("key_word", same_word(tok, V) if tok else torch.arange(V), persistent=False)
             n = int(V**0.5) + 1
-            signs = torch.randint(0, 2, (2, n, d), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
+            signs = torch.randint(0, 2, (2, n, cfg.code_dim or d), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
             self.register_buffer("key_signs", signs, persistent=False)
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
@@ -274,13 +292,13 @@ class NPCAgent(nn.Module):
         return self.cfg.key_layer >= 0
 
     def init_W(self, batch_size: int, device) -> torch.Tensor:
-        d_key = self.cfg.key_dim if self.contextual else self.d_model
+        d_key = self.cfg.key_dim if self.contextual else self.cfg.key_code and self.cfg.code_dim or self.d_model
         return torch.zeros(batch_size, d_key, self.cfg.concept_dim, device=device)
 
     def static_key(self, ids, x0):
         if self.cfg.key_code:  # the product of two random sign rows: unrelated for any two words, from two small tables
             w, n = self.key_word[ids], self.key_signs.size(1)
-            return self.key_signs[0][w // n] * self.key_signs[1][w % n] * self.d_model**-0.5
+            return self.key_signs[0][w // n] * self.key_signs[1][w % n] * self.key_signs.size(-1)**-0.5
         k = x0.float()
         if self.cfg.key_whiten:
             k = (k - self.key_mean) @ self.key_root
@@ -293,7 +311,10 @@ class NPCAgent(nn.Module):
             return x0, None, None
         u = self.static_key(ids, x0)
         uW = torch.bmm(u, W)
-        read = uW @ self.v_concept * self.read_scale
+        r = uW
+        if self.cfg.read_hidden > 0:
+            r = r + (F.gelu(self.read_a(r)) - F.gelu(self.read_a.bias)) @ self.read_b
+        read = r @ self.v_concept * self.read_scale
         if read_keep is not None:
             read = read * read_keep[..., None]
         return x0 + read.to(x0.dtype), u, uW
@@ -307,7 +328,11 @@ class NPCAgent(nn.Module):
         if self.contextual:  # key, write and read here, from the hidden state in context
             u = F.normalize(self.key_proj(F.rms_norm(h.float(), (self.d_model,))), dim=-1, eps=1e-6)
             ctx["uW"] = torch.bmm(u, ctx["W"])
-        if ctx["write"]:
+        if ctx["write"] and self.cfg.exact_store:
+            ctx["W_next"], ctx["g"], ctx["types"] = self.write_head.write(h, u, ctx["mask"], ctx["last_idx"], ctx["W"],
+                                                                          ctx["record"])
+            ctx["g_raw"] = ctx["g"]
+        elif ctx["write"]:
             ctx["W_next"], ctx["g_raw"], ctx["g"] = self.write_head.write(h, u, ctx["mask"], ctx["last_idx"], ctx["W"],
                                                                           share=True)
         if self.contextual:
@@ -327,12 +352,13 @@ class NPCAgent(nn.Module):
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
     def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False,
-             read_keep=None, prefix=None):
+             read_keep=None, prefix=None, record=None):
         """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
         (and the final hidden states of every position when `return_hidden`). `read_keep` (B, T) scales
         the memory read per token (diagnostics: read only at the name, or everywhere but there). `prefix`
         (P, d): learned input embeddings put before the text (the trained-prompt ICL baseline). `write` may be a (B,)
-        bool mask of the rows that live through their sentence, the others decide; it matters with `write_blind`."""
+        bool mask of the rows that live through their sentence, the others decide; it matters with `write_blind`.
+        `record` (B, 2): with `exact_store`, the true source and kind of each sentence (training), else they are read."""
         live = None
         if self.cfg.write_blind and write is not False:
             live = torch.ones(len(ids), device=ids.device) if write is True else write.float()
@@ -347,7 +373,8 @@ class NPCAgent(nn.Module):
             mask, last_idx = torch.cat([mask.new_ones(B, P), mask], 1), last_idx + P
         x, u, uW = self.read_input(ids, x0, W, read_keep)
         self._ctx = {"u": u, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state, "read_keep": read_keep,
-                     "write": write, "W_next": W, "g_raw": None, "g": None, "uW": uW}
+                     "write": write, "W_next": W, "g_raw": None, "g": None, "types": None, "record": record,
+                     "uW": uW}
         try:
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:
@@ -355,6 +382,7 @@ class NPCAgent(nn.Module):
         if live is not None:
             ctx["W_next"] = torch.where(live[:, None, None] > 0, ctx["W_next"], W)
             ctx["g_raw"], ctx["g"] = ctx["g_raw"] * live[:, None], ctx["g"] * live[:, None]
+        self.last_types = ctx["types"]  # exact_store: logits of whose name, source and kind (train.type_loss)
         self.last_g = ctx["g"]  # what each token got of this step's write (train.route_loss)
         h = out.last_hidden_state[torch.arange(ids.size(0), device=ids.device), last_idx]
         head = self.lm.get_output_embeddings().weight[cand_ids]  # (B, n_cand, d)

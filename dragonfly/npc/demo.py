@@ -56,7 +56,7 @@ def main():
     ap.add_argument("--ckpt", required=True)
     args = ap.parse_args()
     agent, _ = NPCAgent.load(args.ckpt)
-    tok = make_tokenizer(agent.cfg.model_name)
+    tok = make_tokenizer(agent.cfg)
     sd = agent.cfg.state_dim
     states = {"calm": [0.0] * sd}
     if sd == 3:

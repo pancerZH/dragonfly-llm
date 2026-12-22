@@ -34,7 +34,7 @@ class NPCPool:
         from dragonfly.npc.train import make_tokenizer
 
         agent, _ = NPCAgent.load(ckpt, device)
-        return cls(agent, make_tokenizer(agent.cfg.model_name))
+        return cls(agent, make_tokenizer(agent.cfg))
 
     # -- the cast ------------------------------------------------------------------------------------------
     def add(self, npc):

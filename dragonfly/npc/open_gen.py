@@ -275,7 +275,7 @@ def main():
     items = make_items(rng, args.n)
 
     agent, _ = NPCAgent.load(args.ckpt)
-    tok = make_tokenizer(agent.cfg.model_name)
+    tok = make_tokenizer(agent.cfg)
     enc = Encoder(tok, "cuda", V.CANDS)
     for i in range(0, len(items), 96):
         chunk = items[i:i + 96]
