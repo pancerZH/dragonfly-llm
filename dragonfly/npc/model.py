@@ -86,8 +86,9 @@ class CausalWriteHead(nn.Module):
             nn.init.zeros_(self.pool_a.weight)
             nn.init.zeros_(self.pool_v.weight)
 
-    def write(self, h, u, mask, last_idx, W):
-        """u: the per-token keys (B, T, d_key), unit norm."""
+    def write(self, h, u, mask, last_idx, W, share=False):
+        """u: the per-token keys (B, T, d_key), unit norm. Returns the new W and the raw gates; with `share` also g,
+        what each token gets of the write."""
         hf = F.rms_norm(h.float(), (self.d_model,))
         h_last = hf[torch.arange(hf.size(0), device=hf.device), last_idx]
         v_raw = self.v_proj(F.dropout(h_last, self.value_dropout, self.training))
@@ -107,7 +108,8 @@ class CausalWriteHead(nn.Module):
             old = old * torch.sigmoid(self.erase(h_last))[:, None, :]
         err = v - old
         dW = torch.bmm(u.transpose(1, 2), g * err)
-        return W + dW, g_raw.squeeze(-1)
+        out = (W + dW, g_raw.squeeze(-1))
+        return (*out, g.squeeze(-1)) if share else out
 
 
 class NormedStateMatrix(nn.Module):
@@ -271,7 +273,8 @@ class NPCAgent(nn.Module):
             u = F.normalize(self.key_proj(F.rms_norm(h.float(), (self.d_model,))), dim=-1, eps=1e-6)
             ctx["uW"] = torch.bmm(u, ctx["W"])
         if ctx["write"]:
-            ctx["W_next"], ctx["g_raw"] = self.write_head.write(h, u, ctx["mask"], ctx["last_idx"], ctx["W"])
+            ctx["W_next"], ctx["g_raw"], ctx["g"] = self.write_head.write(h, u, ctx["mask"], ctx["last_idx"], ctx["W"],
+                                                                          share=True)
         if self.contextual:
             read = ctx["uW"] @ self.v_concept
             if ctx.get("read_keep") is not None:
@@ -302,11 +305,12 @@ class NPCAgent(nn.Module):
             mask, last_idx = torch.cat([mask.new_ones(B, P), mask], 1), last_idx + P
         x, u, uW = self.read_input(x0, W, read_keep)
         self._ctx = {"u": u, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state, "read_keep": read_keep,
-                     "write": write, "W_next": W, "g_raw": None, "uW": uW}
+                     "write": write, "W_next": W, "g_raw": None, "g": None, "uW": uW}
         try:
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:
             ctx, self._ctx = self._ctx, None
+        self.last_g = ctx["g"]  # what each token got of this step's write (train.route_loss)
         h = out.last_hidden_state[torch.arange(ids.size(0), device=ids.device), last_idx]
         head = self.lm.get_output_embeddings().weight[cand_ids]  # (B, n_cand, d)
         logits = torch.einsum("bd,bcd->bc", h.float(), head.float())

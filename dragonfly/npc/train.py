@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -43,6 +44,27 @@ class Encoder:
             "tags": [getattr(s, "tag", "") or s.kind for s in steps],
         }
 
+    def doer_mask(self, steps, T):
+        """(B, T): the tokens of the name an event is recorded for; a row of zeros where nobody's record changes."""
+        out = torch.zeros(len(steps), T, device=self.device)
+        for i, s in enumerate(steps):
+            if s.kind == "event" and s.name:
+                spans = [m.span() for m in re.finditer(rf"\b{re.escape(s.name)}\b", s.text)]
+                for j, (a, b) in enumerate(self.tok(s.text, return_offsets_mapping=True)["offset_mapping"]):
+                    if any(a < hi and b > lo for lo, hi in spans):
+                        out[i, j] = 1.0
+        return out
+
+
+def route_loss(g, doer):
+    """-log of the part of each event's write that lands on the name of the one it is recorded for. It says where to
+    write, not how strongly; the decisions alone teach this slowly when a sentence names two people."""
+    rows = doer.sum(1) > 0
+    if not rows.any():
+        return g.sum() * 0.0
+    g, doer = g[rows].float(), doer[rows]
+    return -(((g * doer).sum(1) + 1e-4) / (g.sum(1) + 1e-4)).log().mean()
+
 
 def make_tokenizer(name):
     from transformers import AutoTokenizer
@@ -77,8 +99,9 @@ def lm_kl(agent, b, h_mod, W=None, n_pos=4):
     return kl.sum() / (keep.sum() * n_pos).clamp_min(1)
 
 
-def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_ref="plain"):
-    """Roll a batch of equal-length lives. Returns per-step (logits, batch, g_raw sum, dW norm, kl)."""
+def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_ref="plain", route=False):
+    """Roll a batch of equal-length lives. Returns per-step (logits, batch, g_raw sum, dW norm, kl); with `route`
+    each batch also holds its route_loss."""
     B, K = len(lives), len(lives[0].steps)
     W = agent.init_W(B, enc.device) if W is None else W
     out = []
@@ -87,6 +110,8 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_re
             b = enc.batch([life.steps[t] for life in lives])
             logits, W_next, g_raw, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W,
                                                   write, return_hidden=True)
+            if route:
+                b["route"] = route_loss(agent.last_g, enc.doer_mask([life.steps[t] for life in lives], b["ids"].size(1)))
             logits = logits.masked_fill(~b["cand_mask"], -1e9)
             dW = (W_next - W).flatten(1).norm(dim=1)
             out.append((logits, b, g_raw.sum(1) if g_raw is not None else None, dW, lm_kl(agent, b, h, W if kl_ref == "memory" else None) if kl else None))
@@ -142,6 +167,7 @@ def main():
     ap.add_argument("--key_layer", type=int, default=-1,
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
+    ap.add_argument("--route", type=float, default=0.0, help="weight of route_loss: teach directly whose name to write to")
     ap.add_argument("--key_whiten", action="store_true", help="static key from whitened embeddings (names overlap less)")
     ap.add_argument("--erase_gate", action="store_true",
                     help="the sentence sets how much of the old impression a write wipes (hearsay should add, not wipe)")
@@ -242,7 +268,8 @@ def main():
             elif longs:
                 lives += [L.window(rng, args.k_steps) for L in longs]
             W0 = torch.cat([agent.init_W(n_short, dev), W_long]) if n_long else None
-            out, W_end = run_lives(agent, enc, lives, W=W0, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref)
+            out, W_end = run_lives(agent, enc, lives, W=W0, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref,
+                                   route=args.route > 0)
             if n_long:
                 W_long = W_end[-n_long:].detach().clone()
                 for j, L in enumerate(longs):
@@ -274,14 +301,15 @@ def main():
             ce = ce_sum / max(1, n_lab)
             w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
             w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-            loss = ce + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + w_d * dist
+            rt = sum(b["route"] for _, b, *_ in out) / len(out) if args.route > 0 else torch.zeros(())
+            loss = ce + args.route * rt + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + w_d * dist
             (loss / args.accum).backward()
         torch.nn.utils.clip_grad_norm_([p for _, p in named], 1.0)
         opt.step(); sched.step()
         if it % args.log_every == 0 or it == args.steps - 1:
             row = {"it": it, "ce": round(float(ce.detach()), 4),
                    "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
-                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4), "distill": round(float(dist), 4),
+                   "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4), "distill": round(float(dist), 4), "route": round(float(rt), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
             log.append(row)
             print(json.dumps(row), flush=True)

@@ -397,3 +397,25 @@ def test_whitened_keys_overlap_less_and_are_rebuilt_on_load(tmp_path):
         b = tiny_agent(key_whiten=True).step(ids, mask, last, cand, s, W0)[1]
         c = tiny_agent().step(ids, mask, last, cand, s, W0)[1]
     assert torch.equal(a, b) and not torch.allclose(a, c)
+
+
+def test_route_loss_rewards_writing_at_the_doers_name_and_not_writing_more():
+    from dragonfly.npc import village as V
+    from dragonfly.npc.train import Encoder, route_loss
+
+    class Words:
+        def __call__(self, text, **kw):
+            spans, i = [], 0
+            for w in text.split():
+                a = text.index(w, i); i = a + len(w); spans.append((a, i))
+            return {"offset_mapping": spans, "input_ids": list(range(len(spans)))}
+
+    enc = Encoder.__new__(Encoder)
+    enc.tok, enc.device = Words(), "cpu"
+    m = enc.doer_mask([V.Step(" Leo Hill hits Ann.", "event", name="Ann"), V.Step(" Leo Hill hits Ann.", "event", name="Leo Hill"),
+                       V.Step(" Leo's son hits you.", "event"), V.Step(" Leo waves.", "neutral", name="Leo")], 5)
+    assert m.tolist() == [[0, 0, 0, 1, 0], [1, 1, 0, 0, 0], [0] * 5, [0] * 5]
+    g = torch.tensor([[0.1, 0.0, 0.0, 0.8, 0.0], [0.4, 0.5, 0.0, 0.0, 0.0], [0.9, 0, 0, 0, 0], [0.9, 0, 0, 0, 0]])
+    good, wrong = route_loss(g, m), route_loss(g[:, [3, 4, 2, 0, 1]], m)
+    assert good < 0.1 < 1 < wrong and torch.isclose(route_loss(g * 0.3, m), good, atol=1e-3)
+    assert route_loss(g, torch.zeros_like(m)) == 0
