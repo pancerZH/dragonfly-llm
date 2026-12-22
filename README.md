@@ -131,12 +131,12 @@ So the model learned to read what happened and to act on what it holds against s
 | Hurt you, then helped you once: still avoided | 0.97–1.00 |
 | Helped or hurt you, then a rumour says the opposite: unmoved | 0.95–0.96 |
 | Small talk about a stranger leaves them a stranger | 0.95–0.96 |
-| A village of 100 over 4,000 steps: people it knows | 0.96–0.97 |
-| The same village: strangers | 1.00 |
+| A village of 100 over 4,000 steps: people it knows | 0.95–0.98 |
+| The same village: strangers | 0.98–1.00 |
 
 The stance also carries over to options it never saw in training: asked to lend a horse, an NPC agrees with probability 0.87–0.93 for someone who helped it and 0.05–0.11 for someone who hurt it. For cheats it is weaker and differs from seed to seed (0.33–0.66).
 
-**Limits.** Only three kinds of deed are remembered. Options must be single tokens. Free speech (`say`) is experimental and untrained. The training sentences and most test sentences were written and labelled by one chat model, so both lean towards what that model finds clear.
+**Limits.** Two people with the same surname are taken for one another; first names tell people apart. Only three kinds of deed are remembered. Options must be single tokens. Free speech (`say`) is experimental and untrained. The training sentences and most test sentences were written and labelled by one chat model, so both lean towards what that model finds clear.
 
 **Train and test.** One run takes about 20 minutes and 6 GB of GPU memory; the training sentences are generated once by a local chat server (see the script).
 

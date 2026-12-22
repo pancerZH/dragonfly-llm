@@ -56,6 +56,24 @@ def test_a_stranger_reads_a_kernel_regression_on_the_people_known():
 
 
 @torch.no_grad()
+def test_crosstalk_grows_with_the_people_known_and_not_with_what_happens():
+    """3.1: once everybody is known, the error of an impression is N/d * var / (1 + keep), after any number of events."""
+    torch.manual_seed(0)
+    n, d, w = 40, 2048, ExactWriteHead(D, K)
+    names = (torch.randint(0, 2, (n, d)) * 2.0 - 1.0) * d**-0.5
+    W, alone, errors = torch.zeros(1, d, K), torch.zeros(n, K), []
+    for i in range(6000):
+        m = torch.randint(n, (1,))
+        add, forget = w.change(torch.tensor([0]), torch.randint(3, (1,)), torch.zeros(1, K - 6))
+        W += w.delta(names[m][None], torch.ones(1, 1), add, forget, W)
+        alone[m] = alone[m] - forget * alone[m] + add
+        errors.append((names @ W[0] - alone).square().sum(1).mean())
+    e = torch.stack(errors)
+    law = n / d * (2 / 3) / (1 - w.keep**2) / (1 + w.keep)
+    assert e[1000:2000].mean() == pytest.approx(law, rel=0.2) and e[-1000:].mean() == pytest.approx(law, rel=0.2)
+
+
+@torch.no_grad()
 def test_repeating_one_kind_of_news_ends_at_its_size_over_what_is_forgotten():
     w = ExactWriteHead(D, K)
     for source, size in ((0, 1.0), (1, w.heard), (2, 1.0)):

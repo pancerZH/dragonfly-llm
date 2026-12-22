@@ -68,6 +68,21 @@ def same_first(r):  # two people share the first name; the surname tells them ap
     return life(r, [(f"{f} {a}", ka), (f"{f} {b}", kb)], ["plain", "plain"], 0)
 
 
+# Names that tokenizers cut into pieces of which they share one, the first ("G", "ina" / "G", "ita") or the last.
+ALIKE = [("Gina", "Gita"), ("Tina", "Tara"), ("Mia", "Mina"), ("Zoe", "Zack"), ("Elsa", "Elin"), ("Hector", "Hilda"),
+         ("Liam", "Lena"), ("Nora", "Zora"), ("Tina", "Gina"), ("Gina", "Mina"), ("Tara", "Lara"), ("Lara", "Klara")]
+
+
+def meet_the_other(r, pair):  # one of two people did something: the other is a stranger, calm: greet
+    n, m = r.sample(pair, 2)
+    return [V.ev(r, SP, n, r.choice(V.KINDS)), V.distract(r, SP), V.meet(r, SP, m, None, (r.uniform(-1, 1), r.uniform(-1, 1), -1.0))]
+
+
+def relatives(r):
+    s = r.choice(SURN)
+    return [f"{n} {s}" for n in r.sample(V.TEST_NAMES, 2)]
+
+
 def pronoun_then_other(r):
     (a, b), (ka, kb) = r.sample(V.TEST_NAMES, 2), r.sample(V.KINDS, 2)
     return life(r, [(a, ka), (b, kb)], ["pronoun", "plain"], 0)
@@ -86,6 +101,8 @@ TESTS = {
     "multi-token 1 name": lambda r: life(r, [(r.choice(MULTI), r.choice(V.KINDS))], ["plain"], 0),
     "multi-token 3 names": lambda r: life(r, list(zip(r.sample(MULTI, 3), kinds(r, 3))), ["plain"] * 3, 0),
     "same first name, meet 1st": same_first,
+    "names alike, meet the other": lambda r: meet_the_other(r, r.choice(ALIKE)),
+    "same surname, the other (open)": lambda r: meet_the_other(r, relatives(r)),  # known to fail: docs/math-model.md 3.7
     "full name 1 person": lambda r: life(r, [(f"{r.choice(V.TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
     "pronoun 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
     "pronoun, then another": pronoun_then_other,
