@@ -64,6 +64,7 @@ class NPCConfig:
     exact_store: bool = False  # store.py: fixed numbers per person, changed by a formula (needs write_blind)
     keep: float = 0.5  # exact_store: what is left of an older deed after a new one
     heard: float = 5 / 7  # exact_store: size of hearsay next to something seen
+    caution: float = 2.0  # exact_store: how clearly a sentence must be more than small talk to be written (logits)
     read_hidden: int = 0  # > 0: a small network of this width between the impression and V_concept
     key_code: bool = False  # static key = a random code per word, unrelated between words
     code_dim: int = 0  # key_code: length of the codes (0 = d_model); the longer, the less people blur into each other
@@ -224,7 +225,8 @@ class NPCAgent(nn.Module):
             from dragonfly.npc.store import ExactWriteHead
 
             assert cfg.write_blind and cfg.key_code, "the exact store assumes blind writes and unrelated keys"
-            self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank or 64, cfg.keep, cfg.heard, skip=int(cfg.bos))
+            self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank or 64, cfg.keep, cfg.heard, skip=int(cfg.bos),
+                                              caution=cfg.caution)
         else:
             self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.value_pool, cfg.erase_gate)
         if cfg.read_hidden > 0:

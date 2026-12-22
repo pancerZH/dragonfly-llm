@@ -16,7 +16,9 @@ violent / nothing). The likeliest type counts, not a mixture: errors of a mixtur
 
 With keep = village.LABEL_DECAY this is the village's stance rule to the last digit, for any history. How much violence or
 a rumour weighs against the rest is not decided here but in the read: sizes near 1 stay clear of the noise a crowd leaves.
-`keep` and `heard` are plain numbers, to be set by whoever runs the NPCs.
+A sentence is written in full or not at all, so small talk taken for a deed costs as much as a deed: `caution` is the
+lead (in logits) that some kind needs over "nothing" before anything is written.
+`keep`, `heard` and `caution` are plain numbers, to be set by whoever runs the NPCs.
 """
 
 from __future__ import annotations
@@ -40,10 +42,11 @@ def record_type(record):
 
 class ExactWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, rank: int = 64, keep: float = 0.5, heard: float = 5 / 7,
-                 skip: int = 0):
+                 skip: int = 0, caution: float = 2.0):
         super().__init__()
         assert concept_dim >= SLOTS
         self.d_model, self.rank, self.keep, self.heard = d_model, rank, keep, heard
+        self.caution = caution
         self.skip = skip  # tokens at the front that are no words (the start token)
         self.gate_tok = nn.Linear(d_model, 1, bias=False)  # whose name: a word on its own, and what the sentence points at
         self.point_q = nn.Linear(d_model, rank)
@@ -85,7 +88,11 @@ class ExactWriteHead(nn.Module):
         """New W, what each token got of the write (the name: 1), and the logits (who, source, kind). `record` (B, 2):
         the true (source, kind), used instead of the read ones (training)."""
         who, source, kind, free = self.read(h, mask, last_idx)
-        s, k = (source.argmax(-1), kind.argmax(-1)) if record is None else record.unbind(-1)
+        if record is None:
+            s, k = source.argmax(-1), kind[:, :NOTHING].argmax(-1)
+            k = torch.where(kind[:, :NOTHING].amax(-1) > kind[:, NOTHING] + self.caution, k, NOTHING)
+        else:
+            s, k = record.unbind(-1)
         add, forget = self.change(s, k, free)
         g = (who - who.amax(1, keepdim=True)).exp() * mask * (k < NOTHING)[:, None]
         old = torch.bmm(u, W)

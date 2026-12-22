@@ -615,3 +615,16 @@ def test_the_runtime_reads_a_sentence_the_same_with_or_without_a_leading_space()
         pool.add("x")
         pool.observe({"x": text})
     assert torch.equal(a.W["x"], b.W["x"])
+
+
+def test_a_sentence_is_written_only_when_it_is_clearly_more_than_small_talk():
+    from dragonfly.npc.store import ExactWriteHead
+
+    h, u, mask, last = torch.randn(1, 5, 32), torch.eye(5, 16)[None], torch.ones(1, 5), torch.tensor([4])
+    W0 = torch.zeros(1, 16, 8)
+    with torch.no_grad():
+        for lead, caution, written in ((1.0, 0.0, True), (1.0, 2.0, False), (3.0, 2.0, True), (-1.0, 0.0, False)):
+            head = ExactWriteHead(32, 8, caution=caution)
+            head.kind.weight.zero_()
+            head.kind.bias.copy_(torch.tensor([0.0, lead, 0.0, 0.0]))  # "cheat" leads "nothing" by this much
+            assert (head.write(h, u, mask, last, W0)[0].abs().sum() > 0).item() == written
