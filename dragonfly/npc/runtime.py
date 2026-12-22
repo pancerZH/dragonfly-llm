@@ -114,10 +114,11 @@ class NPCPool:
         `stop(new_ids) -> bool` ends early."""
         a = self.agent
         W, state = self.W[npc][None], self.drives[npc][None]
-        x_ids, past, new = torch.tensor([ids], device=self.dev), None, []
+        text = x_ids = torch.tensor([ids], device=self.dev)
+        past, new = None, []
         for _ in range(max_new):
             x0, extra = a.embed(x_ids)
-            x, u, uW = a.read_input(x_ids, x0, W)
+            x, u, uW = a.read_input(x_ids, x0, W, u=a.key(text)[:, -x_ids.size(1):])
             a._ctx = {"write": False, "state": state, "W": W, "u": u, "uW": uW}
             try:
                 out = a.body(inputs_embeds=x, cache=past, use_cache=True, **extra)
@@ -131,6 +132,7 @@ class NPCPool:
             if stop is not None and stop(new):
                 break
             x_ids = nxt[:, None]
+            text = torch.cat([text, x_ids], 1)
         return new
 
     def say(self, npc, prompt, max_new=40, temp=0.8):

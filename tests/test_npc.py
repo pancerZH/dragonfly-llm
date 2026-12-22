@@ -263,11 +263,11 @@ def test_a_witnessed_deed_is_recorded_for_the_doer_only_and_weighs_between_rumou
     assert V.attitude(["violent", "^kind"]) == "violent"
 
 
-def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one():
-    from dragonfly.npc.model import same_word
+def test_word_codes_are_unrelated_between_words_and_shared_by_pieces_and_spellings_of_one():
+    from dragonfly.npc.model import word_pieces
 
     class Tok:
-        words = ["Sam", "\u0120Sam", "Leo", "\u0120", "\u0120sam", "\u2581Leo"]
+        words = "Sam _Sam Le o _Leo _G ina ita _ . 's _Gina 萨 姆".replace("_", "\u0120").split(" ")
 
         def __len__(self):
             return len(self.words)
@@ -275,7 +275,17 @@ def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one()
         def convert_ids_to_tokens(self, ids):
             return [self.words[i] for i in ids]
 
-    assert same_word(Tok(), 8).tolist() == [0, 0, 2, 3, 4, 2, 6, 7]
+        def decode(self, ids):
+            return "".join(self.words[i] for i in ids).replace("\u0120", " ")
+
+    agent = tiny_agent(code_dim=256)
+    agent.key_chain, agent.key_joins = word_pieces(Tok(), 64)
+    at = {w.replace("\u0120", "_"): i for i, w in enumerate(Tok.words)}
+    words = lambda *names: agent.words(torch.tensor([[at[n] for n in names]]))[0].tolist()  # noqa: E731
+    sam, s, dot, leo, leo2, gina, gina2, gita, gita2 = words("_Sam", "'s", ".", "Le", "o", "_G", "ina", "_G", "ita")
+    assert leo == leo2 == words("_Leo")[0] and gina == gina2 == words("_Gina")[0] and gita == gita2
+    assert sam == words("Sam", ".")[0] and len({sam, dot, s, leo, gina, gita}) == 6  # a full stop is no part of the name
+    assert words("Sam", "_Leo")[0] == sam and len(set(words("萨", "姆"))) == 2  # no spaces in the script: piece by piece
     agent = tiny_agent(code_dim=256)
     ids = torch.arange(64)[None]
     u = agent.key(ids)[0]
@@ -340,6 +350,17 @@ def test_the_turn_tests_follow_the_weighted_rule_and_turns_make_mixed_records(mo
         return differ / total
 
     assert beyond_the_latest(0.4) > 1.5 * beyond_the_latest(0.0)
+
+
+def test_a_word_said_twice_or_in_pieces_is_written_once():
+    from dragonfly.npc.store import ExactWriteHead
+
+    a, b, c = torch.eye(8)[:3]
+    u, W = torch.stack([a, b, a, c, a])[None], torch.randn(1, 8, 6)
+    g, add, forget = torch.tensor([[0.7, 0.2, 1.0, 0.0, 1.0]]), torch.randn(1, 6), torch.rand(1, 6)
+    once = ExactWriteHead.delta(u, g, add, forget, W)
+    assert torch.allclose(once, ExactWriteHead.delta(u[:, 1:3], g[:, 1:3], add, forget, W))
+    assert torch.allclose((W + once)[0, 0], (1 - forget[0]) * W[0, 0] + add[0], atol=1e-6)
 
 
 def test_a_write_puts_the_true_type_at_the_pointed_word_and_nothing_for_small_talk():

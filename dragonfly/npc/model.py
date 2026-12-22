@@ -2,9 +2,10 @@
 
 The pretrained LM (a `transformers` causal LM, e.g. LFM3) stays frozen. An NPC is a memory `W` (code_dim x k) and its
 drives `s`; everything trained is shared by all NPCs.
-  - Keys: every word has a fixed random code `u`, the same with and without a leading space. A key only has to tell people
-    apart; the meaning in an embedding is what makes keys overlap, and in a village of 100 strangers then stop being
-    strangers.
+  - Keys: every word has a fixed random code `u`, the same with and without a leading space and however the tokenizer
+    cuts it: all pieces of "Gina" carry the code of "Gina", which has nothing to do with that of "Gita". A key only has to
+    tell people apart; the meaning in an embedding is what makes keys overlap, and in a village of 100 strangers then stop
+    being strangers.
   - A sentence is either lived through or decided on. Lived through, it is written without reading memory: at the split
     layer it is read for whose name, what source and what kind of deed, and `W` changes by a formula (store.py). So what is
     written depends on the text alone, however much the NPC remembers.
@@ -76,14 +77,27 @@ class NormedStateMatrix(nn.Module):
         return (h.float() + torch.einsum("bmtr,mdr->btd", proj, self.L)).to(h.dtype)
 
 
-def same_word(tok, size):
-    """For each token id, the first id that spells the same word with or without a leading space (" Sam", "Sam")."""
-    first, out = {}, torch.arange(size)
+WORD_MOD, WORD_BASE = 2**31 - 1, 1_000_003
+
+
+def word_pieces(tok, size):
+    """What each token adds to the word it is in: (hash of its letters, base^length) to chain the hashes of pieces, and
+    whether it can go on a word and can be gone on from. Only scripts with capitals: the others do not space their words."""
+    def cased(c):
+        return c.lower() != c.upper()
+
+    chain, joins = torch.tensor([[i, 1] for i in range(size)]), torch.zeros(size, 2, dtype=torch.bool)
     for i, t in enumerate(tok.convert_ids_to_tokens(range(min(size, len(tok))))):
-        w = (t or "").lstrip("\u0120\u2581 ")  # the markers GPT-2-style and SentencePiece tokenizers use for a space
-        if w:
-            out[i] = first.setdefault(w, i)
-    return out
+        w = tok.decode([i]).strip()
+        if not w:
+            continue
+        h = 0
+        for c in w:
+            h = (h * WORD_BASE + ord(c)) % WORD_MOD
+        chain[i] = torch.tensor([h, pow(WORD_BASE, len(w), WORD_MOD)])
+        spaced = t[:1] in "\u0120\u2581 "  # the markers GPT-2-style and SentencePiece tokenizers use for a space
+        joins[i] = torch.tensor([cased(w[0]) and not spaced, cased(w[-1])])
+    return chain, joins
 
 
 def _torch_causal_conv1d_fn(hidden_states, weight, bias=None, activation=None, **kwargs):
@@ -150,9 +164,10 @@ class NPCAgent(nn.Module):
 
             tok = AutoTokenizer.from_pretrained(cfg.model_name)
         V = self.lm.get_input_embeddings().weight.size(0)
-        self.register_buffer("key_word", same_word(tok, V) if tok else torch.arange(V), persistent=False)
-        n = int(V**0.5) + 1
-        signs = torch.randint(0, 2, (2, n, cfg.code_dim), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
+        chain, joins = word_pieces(tok, V) if tok else (torch.tensor([[i, 1] for i in range(V)]), torch.zeros(V, 2, dtype=torch.bool))
+        self.register_buffer("key_chain", chain, persistent=False)
+        self.register_buffer("key_joins", joins, persistent=False)
+        signs = torch.randint(0, 2, (3, 257, cfg.code_dim), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
         self.register_buffer("key_signs", signs, persistent=False)
         self._front: list = []
         self._ctx: dict | None = None
@@ -192,14 +207,27 @@ class NPCAgent(nn.Module):
     def init_W(self, batch_size: int, device) -> torch.Tensor:
         return torch.zeros(batch_size, self.cfg.code_dim, self.cfg.concept_dim, device=device)
 
-    def key(self, ids):
-        """(..., code_dim): the product of two random sign rows, unrelated for any two words, from two small tables."""
-        w, n = self.key_word[ids], self.key_signs.size(1)
-        return self.key_signs[0][w // n] * self.key_signs[1][w % n] * self.cfg.code_dim**-0.5
+    def words(self, ids):
+        """(..., T) token ids -> the hash of the word each token is in, the same for all its pieces."""
+        h, p = self.key_chain[ids].unbind(-1)
+        goes_on = self.key_joins[ids[..., 1:], 0] & self.key_joins[ids[..., :-1], 1]
+        h = list(h.unbind(-1))
+        for t in range(1, len(h)):
+            h[t] = torch.where(goes_on[..., t - 1], (h[t - 1] * p[..., t] + h[t]) % WORD_MOD, h[t])
+        for t in range(len(h) - 1, 0, -1):
+            h[t - 1] = torch.where(goes_on[..., t - 1], h[t], h[t - 1])
+        return torch.stack(h, -1)
 
-    def read_input(self, ids, x0, W, read_keep=None):
-        """The memory read at the input embedding: (x, u, uW)."""
-        u = self.key(ids)
+    def key(self, ids):
+        """(..., T) token ids of whole sentences or names -> (..., T, code_dim): the product of three random sign rows
+        picked by the word's hash, unrelated for any two words, from small tables."""
+        w, n = self.words(ids), self.key_signs.size(1)
+        a, b, c = self.key_signs
+        return a[w % n] * b[w // n % n] * c[w // n**2 % n] * self.cfg.code_dim**-0.5
+
+    def read_input(self, ids, x0, W, read_keep=None, u=None):
+        """The memory read at the input embedding: (x, u, uW). `u`: the keys, where `ids` is only a part of the text."""
+        u = self.key(ids) if u is None else u
         uW = torch.bmm(u, W)
         r = uW + (F.gelu(self.read_a(uW)) - F.gelu(self.read_a.bias)) @ self.read_b
         read = r @ self.v_concept * self.read_scale

@@ -102,5 +102,12 @@ class ExactWriteHead(nn.Module):
         return (who - who.amax(1, keepdim=True)).exp() * mask * (kind < NOTHING)[:, None]
 
     @staticmethod
-    def delta(u, g, add, forget, W):
-        return torch.bmm(u.transpose(1, 2), g[..., None] * (add[:, None] - forget[:, None] * torch.bmm(u, W)))
+    def once(u, g):
+        """A word that stands several times in the sentence, or in several pieces, is written once: where it got the most."""
+        same = torch.bmm(u, u.transpose(1, 2)) > 0.9
+        top = g >= (g[:, None] * same).amax(2)
+        return g * (top & ~(same & top[:, None]).tril(-1).any(2))
+
+    @classmethod
+    def delta(cls, u, g, add, forget, W):
+        return torch.bmm(u.transpose(1, 2), cls.once(u, g)[..., None] * (add[:, None] - forget[:, None] * torch.bmm(u, W)))
