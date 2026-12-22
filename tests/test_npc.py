@@ -6,7 +6,7 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, key_whiten=False):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, key_whiten=False, key_code=False):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
@@ -14,7 +14,7 @@ def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, ke
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
                               gate_rank=gate_rank, value_pool=value_pool,
-                              erase_gate=erase_gate, key_whiten=key_whiten), lm=lm,
+                              erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code), lm=lm,
                     dtype=torch.float32)
 
 
@@ -183,10 +183,10 @@ class CharTok:
         return "".join(chr(i) for i in ids)
 
 
-def tiny_pool(key_layer=-1):
+def tiny_pool(**key):
     from dragonfly.npc.runtime import NPCPool
 
-    agent = tiny_agent(key_layer)
+    agent = tiny_agent(**key)
     agent.cfg.style_layer = 1
     agent.v_style = torch.nn.Parameter(torch.randn(4, 32) * 0.5)
     agent.body.layers[1].register_forward_hook(agent._style_hook)
@@ -195,14 +195,14 @@ def tiny_pool(key_layer=-1):
     return NPCPool(agent.eval(), CharTok())
 
 
-@pytest.mark.parametrize("key_layer", [-1, 1])
-def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key_layer):
-    pool = tiny_pool(key_layer)
+@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=True)])
+def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key):
+    pool = tiny_pool(**key)
     for n in ("a", "b"):
         pool.add(n)
     pool.set_drives("b", hunger=0.7, fear=-0.3)
     pool.observe({"a": "Sam hit you.", "b": "Lo gave you bread at the gate."})  # different lengths: padding
-    solo = tiny_pool(key_layer)
+    solo = tiny_pool(**key)
     solo.add("b")
     solo.set_drives("b", hunger=0.7, fear=-0.3)
     solo.observe({"b": "Lo gave you bread at the gate."})
@@ -419,3 +419,24 @@ def test_route_loss_rewards_a_full_write_at_the_doers_name():
     good, wrong = route_loss(g, m), route_loss(g[:, [3, 4, 2, 0, 1]], m)
     assert good < 0.2 < 1 < wrong and route_loss(g * 0.3, m) > 1
     assert route_loss(g, torch.zeros_like(m)) == 0
+
+
+def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one():
+    from dragonfly.npc.model import same_word
+
+    class Tok:
+        words = ["Sam", "\u0120Sam", "Leo", "\u0120", "\u0120sam", "\u2581Leo"]
+
+        def __len__(self):
+            return len(self.words)
+
+        def convert_ids_to_tokens(self, ids):
+            return [self.words[i] for i in ids]
+
+    assert same_word(Tok(), 8).tolist() == [0, 0, 2, 3, 4, 2, 6, 7]
+    agent = tiny_agent(key_code=True)
+    ids = torch.arange(64)[None]
+    u = agent.static_key(ids, agent.embed(ids)[0])[0]
+    o = (u @ u.T)[~torch.eye(64, dtype=torch.bool)]
+    assert torch.allclose(u.norm(dim=-1), torch.ones(64)) and abs(o.mean()) < 0.02 and o.std() < 1.3 * 32**-0.5
+    assert not any(k.startswith("key_") for k in agent.heads_state_dict())

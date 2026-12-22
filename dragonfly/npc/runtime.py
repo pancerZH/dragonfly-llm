@@ -108,7 +108,7 @@ class NPCPool:
         x_ids, past, new = torch.tensor([ids], device=self.dev), None, []
         for _ in range(max_new):
             x0, extra = a.embed(x_ids)
-            x, u, uW = a.read_input(x0, W)
+            x, u, uW = a.read_input(x_ids, x0, W)
             a._ctx = {"write": False, "state": state, "W": W, "u": u, "uW": uW}
             try:
                 out = a.body(inputs_embeds=x, cache=past, use_cache=True, **extra)

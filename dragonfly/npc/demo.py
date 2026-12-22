@@ -38,7 +38,7 @@ def generate(agent, tok, prompt, state, W, n_tokens=12):
     ids = tok(prompt, return_tensors="pt").input_ids.cuda()
     for _ in range(n_tokens):
         x0, extra = agent.embed(ids)
-        x, u, uW = agent.read_input(x0, W)
+        x, u, uW = agent.read_input(ids, x0, W)
         agent._ctx = {"write": False, "state": state, "W": W, "u": u, "uW": uW}
         try:
             h = agent.body(inputs_embeds=x, use_cache=False, **extra).last_hidden_state[:, -1]

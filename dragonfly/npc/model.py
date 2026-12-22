@@ -5,6 +5,8 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
         `x <- x + (u @ W_t) @ V_concept`,  `u = normalize(x0)`
     or, with `key_whiten`, `u = normalize((x0 - mean) C^(-1/2))` with the mean and covariance of the vocabulary's
     embeddings: raw name embeddings share directions, so in a village everyone's deeds leak a little onto everyone.
+    With `key_code`, u is a fixed random code of the word instead: a key only has to tell people apart, and the
+    meaning in an embedding is what makes keys overlap. In a village of 100, strangers stay strangers only this way.
   - a causal write head at `split_layer`. A causal LM's token cannot see the words after it,
     so the written value comes from the sentence's last token; key and gate stay per token:
         `v = v_raw(h_last) / sqrt(1 + ||v_raw||^2)`
@@ -50,6 +52,7 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    key_code: bool = False  # static key = a random code per word, unrelated between words
     key_whiten: bool = False  # static key from whitened embeddings: names overlap less
     erase_gate: bool = False  # the sentence sets how much of the old impression a write wipes
     value_pool: bool = False  # the written value also reads an attention pool over the sentence
@@ -136,6 +139,16 @@ class NormedStateMatrix(nn.Module):
         return (h.float() + torch.einsum("bmtr,mdr->btd", proj, self.L)).to(h.dtype)
 
 
+def same_word(tok, size):
+    """For each token id, the first id that spells the same word with or without a leading space (" Sam", "Sam")."""
+    first, out = {}, torch.arange(size)
+    for i, t in enumerate(tok.convert_ids_to_tokens(range(min(size, len(tok))))):
+        w = (t or "").lstrip("\u0120\u2581 ")  # the markers GPT-2-style and SentencePiece tokenizers use for a space
+        if w:
+            out[i] = first.setdefault(w, i)
+    return out
+
+
 @torch.no_grad()
 def whitener(table, ridge=0.1):
     """Mean and C^(-1/2) of an embedding table's rows; the ridge (times the mean eigenvalue) keeps rare directions small."""
@@ -171,7 +184,7 @@ def use_torch_conv_if_wide(lm):
 class NPCAgent(nn.Module):
     """Frozen causal LM + `W_fast` + causal write head + `M_phys`."""
 
-    def __init__(self, cfg: NPCConfig, lm: nn.Module | None = None, dtype=torch.bfloat16):
+    def __init__(self, cfg: NPCConfig, lm: nn.Module | None = None, dtype=torch.bfloat16, tok=None):
         super().__init__()
         from transformers import AutoModelForCausalLM
 
@@ -206,6 +219,17 @@ class NPCAgent(nn.Module):
             mean, root = whitener(self.lm.get_input_embeddings().weight)
             self.register_buffer("key_mean", mean, persistent=False)
             self.register_buffer("key_root", root, persistent=False)
+        if cfg.key_code:
+            assert not self.contextual and not cfg.key_whiten, "key_code is a static key of its own"
+            if tok is None and lm is None:
+                from transformers import AutoTokenizer
+
+                tok = AutoTokenizer.from_pretrained(cfg.model_name)
+            V = self.lm.get_input_embeddings().weight.size(0)
+            self.register_buffer("key_word", same_word(tok, V) if tok else torch.arange(V), persistent=False)
+            n = int(V**0.5) + 1
+            signs = torch.randint(0, 2, (2, n, d), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
+            self.register_buffer("key_signs", signs, persistent=False)
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
         if cfg.style_layer >= 0:
@@ -248,15 +272,21 @@ class NPCAgent(nn.Module):
         d_key = self.cfg.key_dim if self.contextual else self.d_model
         return torch.zeros(batch_size, d_key, self.cfg.concept_dim, device=device)
 
-    def read_input(self, x0, W, read_keep=None):
+    def static_key(self, ids, x0):
+        if self.cfg.key_code:  # the product of two random sign rows: unrelated for any two words, from two small tables
+            w, n = self.key_word[ids], self.key_signs.size(1)
+            return self.key_signs[0][w // n] * self.key_signs[1][w % n] * self.d_model**-0.5
+        k = x0.float()
+        if self.cfg.key_whiten:
+            k = (k - self.key_mean) @ self.key_root
+        return F.normalize(k, dim=-1, eps=1e-6)
+
+    def read_input(self, ids, x0, W, read_keep=None):
         """The static key's read at the input embedding: (x, u, uW). With a contextual key the input is left
         alone (the read happens at the split layer) and u, uW are None."""
         if self.contextual:
             return x0, None, None
-        k = x0.float()
-        if self.cfg.key_whiten:
-            k = (k - self.key_mean) @ self.key_root
-        u = F.normalize(k, dim=-1, eps=1e-6)
+        u = self.static_key(ids, x0)
         uW = torch.bmm(u, W)
         read = uW @ self.v_concept * self.read_scale
         if read_keep is not None:
@@ -299,11 +329,11 @@ class NPCAgent(nn.Module):
         (P, d): learned input embeddings put before the text (the trained-prompt ICL baseline)."""
         x0, extra = self.embed(ids)
         if prefix is not None:
-            assert not self._ple, "per-layer embeddings have no rows for a soft prompt"
+            assert not self._ple and not self.cfg.key_code, "a soft prompt has no token ids"
             B, P = ids.size(0), prefix.size(0)
             x0 = torch.cat([prefix.to(x0.dtype).expand(B, -1, -1), x0], 1)
             mask, last_idx = torch.cat([mask.new_ones(B, P), mask], 1), last_idx + P
-        x, u, uW = self.read_input(x0, W, read_keep)
+        x, u, uW = self.read_input(ids, x0, W, read_keep)
         self._ctx = {"u": u, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state, "read_keep": read_keep,
                      "write": write, "W_next": W, "g_raw": None, "g": None, "uW": uW}
         try:
