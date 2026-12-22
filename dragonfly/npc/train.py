@@ -191,6 +191,10 @@ def main():
     g.add_argument("--code_dim", type=int, default=8192)
     g.add_argument("--gate_rank", type=int, default=64)
     g.add_argument("--read_hidden", type=int, default=64)
+    g.add_argument("--update", default="fixed", choices=("fixed", "table"), help="how memory changes: the formula, or a trained "
+                                                                               "table (store.py)")
+    g.add_argument("--keep", type=float, help="what the formula keeps, and where the table starts (default: the labels' own "
+                                              "LABEL_DECAY for the formula, 0.5 for the table)")
     g.add_argument("--no_bos", action="store_true", help="the base has no start token")
     g.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer")
     g = ap.add_argument_group("optimisation")
@@ -200,6 +204,7 @@ def main():
     g.add_argument("--lr", type=float, default=1e-3)
     g.add_argument("--read_lr_mult", type=float, default=0.3, help="learning rate of reading sentences (the write head), "
                                                                    "relative to --lr: its inputs are wide, so its steps are big")
+    g.add_argument("--table_lr_mult", type=float, default=10.0, help="learning rate of the table, relative to --lr")
     g.add_argument("--lm_kl", type=float, default=0.3, help="weight of the language-preservation KL")
     g.add_argument("--lm_kl_delay", type=int, default=800, help="step the KL starts ramping in, over 300 steps")
     g.add_argument("--kl_share", type=float, default=0.33, help="share of the decisions that get the KL")
@@ -210,7 +215,7 @@ def main():
                    help="chance that a step's drives rest at 0 (all, and each one alone)")
     g.add_argument("--hungry_trade", type=float, default=0.4,
                    help="share of trades with a known person under strong hunger (memory must veto it)")
-    g.add_argument("--label_rule", default="0.5,2,0.5", help="LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN")
+    g.add_argument("--label_rule", default="0.5,2,0.5", help="LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE]")
     g.add_argument("--long_rows", type=int, default=7, help="lives per step that are windows of long lives (LongLife); their "
                                                             "memory goes on from the last window, gradients do not")
     g.add_argument("--long_len", default="100,3000", help="a long life's length range in steps")
@@ -235,7 +240,7 @@ def main():
     rng = random.Random(args.seed)
     dev = "cuda"
     world.MIN_CAST, world.DRIVE_DROPOUT, world.HUNGRY_TRADE = args.min_cast, args.drive_dropout, args.hungry_trade
-    world.LABEL_DECAY, world.VIOLENT_WEIGHT, world.MIXED_MARGIN = map(float, args.label_rule.split(","))
+    world.set_rule(args.label_rule)
     shares = [float(x) for x in args.ref_forms.split(",")]
     (world.NAME_FORMS, world.SHARED_FIRST, world.PRONOUN_DEEDS, world.KIN_DEEDS,
      world.TRADE_DEEDS) = shares + [0.0] * (5 - len(shares))
@@ -250,10 +255,12 @@ def main():
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     bos=not args.no_bos, code_dim=args.code_dim, gate_rank=args.gate_rank, read_hidden=args.read_hidden,
-                    keep=world.LABEL_DECAY, heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
+                    update=args.update, keep=args.keep or (world.LABEL_DECAY if args.update == "fixed" else 0.5),
+                    heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
     agent = NPCAgent(cfg).to(dev)
     if args.init:
         agent.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=False)["heads"], strict=False)
+    agent.know_names(world.full_names())
     if not args.no_compile:
         import torch._inductor.config as inductor_config
 
@@ -270,8 +277,10 @@ def main():
     named = [(n, p) for n, p in agent.named_parameters() if p.requires_grad]
     # reading sentences is its own task: its own learning rate, its own gradient clipping
     acting = [p for n, p in named if not n.startswith("write_head.")]
-    reading = [p for n, p in named if n.startswith("write_head.")]
+    reading = [p for n, p in named if n.startswith("write_head.") and ".table_" not in n]
+    table = [p for n, p in named if ".table_" in n]
     groups = [{"params": acting}] + ([{"params": reading, "lr": args.lr * args.read_lr_mult}] if reading else [])
+    groups += [{"params": table, "lr": args.lr * args.table_lr_mult}] if table else []
     opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
@@ -325,7 +334,7 @@ def main():
                 a[1] += 1
         opt.zero_grad(set_to_none=True)
         (ce + read.sum() + w_kl * kl + args.distill * dist).backward()
-        for ps in (acting, reading):
+        for ps in (acting, reading, table):
             torch.nn.utils.clip_grad_norm_(ps, 1.0)
         opt.step()
         sched.step()

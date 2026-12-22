@@ -5,7 +5,8 @@ drives `s`; everything trained is shared by all NPCs.
   - Keys: every word has a fixed random code `u`, the same with and without a leading space and however the tokenizer
     cuts it: all pieces of "Gina" carry the code of "Gina", which has nothing to do with that of "Gita". A key only has to
     tell people apart; the meaning in an embedding is what makes keys overlap, and in a village of 100 strangers then stop
-    being strangers.
+    being strangers. A name of several words is one key too, if it is on the list given to `know_names`: words alone cannot
+    tell Sam Baker from Otto Baker.
   - A sentence is either lived through or decided on. Lived through, it is written without reading memory: at the split
     layer it is read for whose name, what source and what kind of deed, and `W` changes by a formula (store.py). So what is
     written depends on the text alone, however much the NPC remembers.
@@ -51,6 +52,7 @@ class NPCConfig:
     keep: float = 0.5  # store.py: what is left of an older deed after a new one
     heard: float = 5 / 7  # store.py: size of hearsay next to something seen
     caution: float = 2.0  # store.py: how clearly a sentence must be more than small talk to be written (logits)
+    update: str = "fixed"  # store.py: "fixed" = the formula, "table" = what each type of sentence adds and keeps is trained
 
 
 class NormedStateMatrix(nn.Module):
@@ -153,7 +155,7 @@ class NPCAgent(nn.Module):
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
         self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.keep, cfg.heard, skip=int(cfg.bos),
-                                         caution=cfg.caution)
+                                         caution=cfg.caution, update=cfg.update)
         self.read_a = nn.Linear(cfg.concept_dim, cfg.read_hidden)
         self.read_b = nn.Parameter(torch.zeros(cfg.read_hidden, cfg.concept_dim))
         self.state_matrix = NormedStateMatrix(
@@ -169,6 +171,8 @@ class NPCAgent(nn.Module):
         self.register_buffer("key_joins", joins, persistent=False)
         signs = torch.randint(0, 2, (3, 257, cfg.code_dim), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
         self.register_buffer("key_signs", signs, persistent=False)
+        self.register_buffer("name_pairs", torch.zeros(0, dtype=torch.long), persistent=False)
+        self._tok = tok
         self._front: list = []
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
@@ -207,10 +211,36 @@ class NPCAgent(nn.Module):
     def init_W(self, batch_size: int, device) -> torch.Tensor:
         return torch.zeros(batch_size, self.cfg.code_dim, self.cfg.concept_dim, device=device)
 
+    def know_names(self, names):
+        """The list of characters: each name of several words becomes one key. Words of it that stand alone keep their own."""
+        pairs = {tuple(two) for name in names for two in zip(name.split(), name.split()[1:])}
+        if pairs:
+            ids = lambda w: self._tok(" " + w, add_special_tokens=False)["input_ids"]  # noqa: E731
+            code = {w: self.words(torch.tensor(ids(w), device=self.name_pairs.device))[-1] for w in {w for two in pairs for w in two}}
+            new = torch.stack([self.pair_code(code[a], code[b]) for a, b in pairs])
+            self.name_pairs = torch.cat([self.name_pairs, new]).unique()
+
+    @staticmethod
+    def pair_code(a, b):
+        return a * WORD_MOD + b  # exact: both are below 2^31
+
     def words(self, ids):
-        """(..., T) token ids -> the hash of the word each token is in, the same for all its pieces."""
+        """(..., T) token ids -> the hash of the word each token is in, the same for all its pieces and all words of a known
+        name."""
         h, p = self.key_chain[ids].unbind(-1)
         goes_on = self.key_joins[ids[..., 1:], 0] & self.key_joins[ids[..., :-1], 1]
+        h = self.chain(h, p, goes_on)
+        if len(self.name_pairs):
+            known = torch.isin(self.pair_code(h[..., :-1], h[..., 1:]), self.name_pairs) & ~goes_on
+            if known.any():  # a word counts once in the name, at its first piece
+                later = torch.zeros_like(h, dtype=torch.bool)
+                later[..., 1:] = goes_on
+                h = self.chain(h.masked_fill(later, 0), torch.where(later, 1, WORD_BASE), goes_on | known)
+        return h
+
+    @staticmethod
+    def chain(h, p, goes_on):
+        """Where t goes on from t - 1, both get the hash of the whole."""
         h = list(h.unbind(-1))
         for t in range(1, len(h)):
             h[t] = torch.where(goes_on[..., t - 1], (h[t - 1] * p[..., t] + h[t]) % WORD_MOD, h[t])

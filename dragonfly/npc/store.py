@@ -19,6 +19,10 @@ a rumour weighs against the rest is not decided here but in the read: sizes near
 A sentence is written in full or not at all, so small talk taken for a deed costs as much as a deed: `caution` is the
 lead (in logits) that some kind needs over "nothing" before anything is written.
 `keep`, `heard` and `caution` are plain numbers, to be set by whoever runs the NPCs.
+
+With `update = "table"` the formula is learned instead (docs/math-model.md 6): what a sentence of each of the nine types
+(source x kind) adds to every number and how much of it stays is a trained table. It starts with every type halving
+everything, rumours included, so nothing of the rule is given but the slots.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ def record_type(record):
 
 class ExactWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, rank: int = 64, keep: float = 0.5, heard: float = 5 / 7,
-                 skip: int = 0, caution: float = 2.0):
+                 skip: int = 0, caution: float = 2.0, update: str = "fixed"):
         super().__init__()
         assert concept_dim >= SLOTS
         self.d_model, self.rank, self.keep, self.heard = d_model, rank, keep, heard
@@ -55,6 +59,12 @@ class ExactWriteHead(nn.Module):
         self.source = nn.Linear(2 * d_model, len(SOURCES))
         self.kind = nn.Linear(2 * d_model, len(KINDS) + 1)
         self.free = nn.Linear(2 * d_model, concept_dim - SLOTS)
+        assert update in ("fixed", "table")
+        self.update = update
+        if update == "table":
+            slot = torch.arange(len(KINDS)).repeat(len(SOURCES)) + len(KINDS) * (torch.arange(9) >= len(KINDS))
+            self.table_add = nn.Parameter(F.one_hot(slot, concept_dim).float())  # (source x kind, numbers kept)
+            self.table_keep = nn.Parameter(torch.full((9, concept_dim), keep).logit())
         nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
         for p in (self.gate_tok.weight, self.point_k.weight, self.pool.weight, self.point_q.bias):
             nn.init.zeros_(p)
@@ -77,6 +87,10 @@ class ExactWriteHead(nn.Module):
     def change(self, source, kind, free):
         """What one sentence adds and how much of the old it takes away, per number kept: (B, k) each."""
         second, some = source > 0, kind < NOTHING
+        if self.update == "table":
+            c = source * len(KINDS) + kind.clamp_max(NOTHING - 1)
+            add = self.table_add[c] + F.pad(free, (SLOTS, 0))
+            return add * some[:, None], torch.sigmoid(-self.table_keep[c]) * some[:, None]
         slot = kind.clamp_max(NOTHING - 1) + len(KINDS) * second
         size = torch.where(source == SOURCES.index("heard"), self.heard, 1.0)
         add = torch.cat([F.one_hot(slot, SLOTS) * size[:, None], free], -1)

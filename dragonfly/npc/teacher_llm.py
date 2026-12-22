@@ -144,7 +144,7 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     wait_ready(args.url)
-    V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = map(float, args.label_rule.split(","))
+    V.set_rule(args.label_rule)
     if args.opengen:
         return opengen(args)
     if args.long:

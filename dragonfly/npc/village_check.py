@@ -131,7 +131,7 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--out")
     args = ap.parse_args()
-    V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = map(float, args.label_rule.split(","))
+    V.set_rule(args.label_rule)
     rng = random.Random(args.seed)
     pool = NPCPool.load(args.ckpt, args.device)
     people, ticks, acts = make_village(rng, args.people, args.days)

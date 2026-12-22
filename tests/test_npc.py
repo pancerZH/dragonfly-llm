@@ -294,6 +294,40 @@ def test_word_codes_are_unrelated_between_words_and_shared_by_pieces_and_spellin
     assert not any(k.startswith("key_") for k in agent.heads_state_dict())
 
 
+def test_a_known_full_name_is_one_key_and_shares_nothing_with_its_words():
+    from dragonfly.npc.model import word_pieces
+
+    class Tok:
+        words = "_Sam _Otto _Mil ler _Bak er 's _hit _Miller".replace("_", "\u0120").split(" ")
+
+        def __len__(self):
+            return len(self.words)
+
+        def convert_ids_to_tokens(self, ids):
+            return [self.words[i] for i in ids]
+
+        def decode(self, ids):
+            return "".join(self.words[i] for i in ids).replace("\u0120", " ")
+
+        def __call__(self, text, add_special_tokens=True):
+            split = {"Sam": [0], "Otto": [1], "Miller": [2, 3], "Baker": [4, 5]}
+            return {"input_ids": split[text.strip()]}
+
+    agent = tiny_agent(code_dim=256)
+    agent.key_chain, agent.key_joins = word_pieces(Tok(), 64)
+    agent._tok = Tok()
+    words = lambda *ids: agent.words(torch.tensor([ids]))[0].tolist()  # noqa: E731
+    before = words(0, 4, 5, 6, 7)
+    assert before[0] != before[1] == before[2]
+    agent.know_names(["Sam Miller", "Sam Baker", "Otto Baker"])
+    baker, miller, otto = words(0, 4, 5, 6, 7), words(7, 0, 2, 3, 7), words(1, 4, 5)
+    assert len(set(baker[:3])) == len(set(miller[1:4])) == len(set(otto)) == 1  # every piece of the name has its key
+    assert len({baker[0], miller[1], otto[0], before[0], before[1]}) == 5
+    assert baker[3:] == before[3:] and miller[1] == words(0, 8)[0]  # the words around it stay; other pieces, same name
+    assert words(1, 2, 3)[0] == words(1)[0] and words(4, 5)[0] == before[1]  # Otto Miller is not on the list; Baker alone
+    assert "name_pairs" not in agent.heads_state_dict()
+
+
 def test_blind_writes_depend_on_the_text_alone_and_decisions_write_nothing():
     agent = tiny_agent()
     ids, mask, last, cand = batch()
@@ -334,7 +368,8 @@ def test_the_turn_tests_follow_the_weighted_rule_and_turns_make_mixed_records(mo
 
     for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), (0.5, 2.0, 0.5)):
         monkeypatch.setattr(V, name, v)
-    assert all(V.attitude(list(acts)) == stance for acts, stance in TURNED.values())
+    left = {name: V.attitude(acts) for name, acts in TURNED.items()}
+    assert left["hurt, then helped"] == "cheat" and left["hurt, helped twice"] == "kind" and left["hurt 3 times, helped"] == "violent"
 
     def beyond_the_latest(turns):
         monkeypatch.setattr(V, "TURNS", turns)
@@ -393,6 +428,35 @@ def test_type_loss_teaches_name_source_and_kind():
         assert type_loss(wrong, b, doer).argmax() == i and type_loss(wrong, b, doer)[i] > 4
 
 
+def test_a_table_can_be_the_formula_and_starts_with_everything_halved():
+    from dragonfly.npc.store import ExactWriteHead
+
+    fixed, table = ExactWriteHead(32, 8, keep=0.8), ExactWriteHead(32, 8, update="table")
+    types = torch.tensor([[s, k] for s in range(3) for k in range(4)])  # 3 = nothing
+    free = torch.randn(12, 2)
+    add, forget = table.change(*types.unbind(-1), free)
+    some = types[:, 1] < 3
+    assert torch.allclose(forget[some], torch.tensor(0.5)) and add[~some].abs().sum() + forget[~some].abs().sum() == 0
+    want = fixed.change(*types.unbind(-1), 0 * free)
+    with torch.no_grad():
+        table.table_add.copy_(want[0][some])
+        table.table_keep.copy_((1 - want[1][some]).logit(1e-6))
+    for a, b in zip(fixed.change(*types.unbind(-1), free), table.change(*types.unbind(-1), free)):
+        assert torch.allclose(a, b, atol=1e-5)
+
+
+def test_a_grudge_is_for_ever_and_only_about_what_was_done_to_you(monkeypatch):
+    from dragonfly.npc import village as V
+
+    for name in ("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN", "GRUDGE"):
+        monkeypatch.setattr(V, name, getattr(V, name))  # put back afterwards
+    V.set_rule("0.5,2,0.5,2")
+    assert V.attitude(["violent", "kind", "violent"] + ["kind"] * 9) == "violent"
+    assert V.attitude(["violent", "^violent", "~violent"] + ["kind"] * 9) == "kind"
+    V.set_rule("0.5,2,0.5")
+    assert V.attitude(["violent", "kind", "violent"] + ["kind"] * 9) == "kind"
+
+
 def test_every_event_says_what_goes_on_whose_record(monkeypatch):
     import random
 
@@ -445,7 +509,8 @@ def test_a_sentence_is_written_only_when_it_is_clearly_more_than_small_talk():
             assert (head.write(h, u, mask, last, W0)[0].abs().sum() > 0).item() == written
 
 
-def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_memories(monkeypatch):
+@pytest.mark.parametrize("update", ["fixed", "table"])
+def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_memories(monkeypatch, update):
     import random
 
     from dragonfly.npc import village as V
@@ -466,7 +531,7 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     lives = [V.sample_life(rng, 6) for _ in range(4)]
     enc, got = Encoder(Tok(), "cpu", V.CANDS), []
     for fast in (False, True):
-        agent = tiny_agent()
+        agent = tiny_agent(update=update)
         with torch.no_grad():
             agent.v_concept.mul_(20)
             agent.write_head.gate_tok.weight.normal_(std=0.3, generator=torch.Generator().manual_seed(1))
@@ -481,6 +546,7 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     (n0, ce0, Wa, ga), (n1, ce1, Wb, gb) = got
     assert n0 == n1 > 5 and torch.allclose(ce0, ce1, rtol=1e-4) and torch.allclose(Wa, Wb, atol=1e-5)
     assert ga.keys() == gb.keys() and {"v_concept", "write_head.gate_tok.weight", "state_matrix.L"} <= ga.keys()
+    assert (update == "table") == ({"write_head.table_keep", "write_head.table_add"} <= ga.keys())
     for k in ga:
         assert torch.allclose(ga[k], gb[k], rtol=1e-2, atol=1e-4), k
 

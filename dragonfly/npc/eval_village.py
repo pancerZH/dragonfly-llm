@@ -76,11 +76,11 @@ def pad(step_lists):
     return [V.Life([V.distract(rng, SP) for _ in range(K - len(s))] + s) for s in step_lists]
 
 
-def run(agent, enc, step_lists, bs=64, write=True):
+def run(agent, enc, step_lists, bs=64, write=True, taught=False):
     """Returns {tag: [hits, total]} and the final-step probabilities per life."""
     acc, probs = {}, []
     for i in range(0, len(step_lists), bs):
-        out, _ = run_lives(agent, enc, pad(step_lists[i:i + bs]), write=write)
+        out, _ = run_lives(agent, enc, pad(step_lists[i:i + bs]), write=write, taught=taught)
         for logits, b, *_ in out:
             hit = (logits.argmax(1) == b["label"]).tolist()
             for j, lab in enumerate(b["label"].tolist()):

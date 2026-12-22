@@ -6,7 +6,7 @@ noted) and scores the reaction against the stance their record should leave:
     names            one or three people, multi-token and full names, two people sharing a first name
     references       a deed told with a pronoun, by trade with two people introduced, or done by someone's relative
     reputations      "everyone says ...", hand-written here and never used for training
-    people who turn  what is left of the past under the weighted stance rule
+    people who turn  what is left of the past under the stance rule the model was trained on (--label_rule)
     with --bank      bank.py's test sentences: new deeds, hearsay (also told by a villager, or against what the person did
                      to you), deeds you see one villager do to another in both word orders, and idle talk
 
@@ -83,6 +83,17 @@ def relatives(r):
     return [f"{n} {s}" for n in r.sample(V.TEST_NAMES, 2)]
 
 
+def namesakes(r):
+    f = r.choice(V.TEST_NAMES)
+    return [f"{f} {s}" for s in r.sample(SURN, 2)]
+
+
+def crossed(r):  # Sam Miller and Otto Baker did something; Sam Baker is a stranger, which only a key per whole name can tell
+    (f, g), (a, b) = r.sample(V.TEST_NAMES, 2), r.sample(SURN, 2)
+    return [V.ev(r, SP, n, r.choice(V.KINDS)) for n in (f"{f} {a}", f"{g} {b}")] + [
+        V.distract(r, SP), V.meet(r, SP, f"{f} {b}", None, (r.uniform(-1, 1), r.uniform(-1, 1), -1.0))]
+
+
 def pronoun_then_other(r):
     (a, b), (ka, kb) = r.sample(V.TEST_NAMES, 2), r.sample(V.KINDS, 2)
     return life(r, [(a, ka), (b, kb)], ["pronoun", "plain"], 0)
@@ -102,7 +113,10 @@ TESTS = {
     "multi-token 3 names": lambda r: life(r, list(zip(r.sample(MULTI, 3), kinds(r, 3))), ["plain"] * 3, 0),
     "same first name, meet 1st": same_first,
     "names alike, meet the other": lambda r: meet_the_other(r, r.choice(ALIKE)),
-    "same surname, the other (open)": lambda r: meet_the_other(r, relatives(r)),  # known to fail: docs/math-model-checks.md 2.2
+    "same surname, the other": lambda r: meet_the_other(r, relatives(r)),
+    "same first name, the other": lambda r: meet_the_other(r, namesakes(r)),
+    "same surname, meet 1st": lambda r: life(r, list(zip(relatives(r), r.sample(V.KINDS, 2))), ["plain"] * 2, 0),
+    "both words known, the other": crossed,
     "full name 1 person": lambda r: life(r, [(f"{r.choice(V.TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
     "pronoun 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
     "pronoun, then another": pronoun_then_other,
@@ -168,27 +182,28 @@ def idle(r, form):  # small talk about someone changes nothing: a stranger stays
     return [V.ev(r, SP, n, k)] + talk + [V.meet(r, SP, n, k, rs(r))]
 
 
-# What is left of the past under the weighted stance rule (0.5,2,0.5): deeds, oldest first, and the stance they leave.
-# The two marked (edge) are exact ties of the rule (violence 1.5 against the 1.5 it needs, 1 against 1): the smallest
+# What is left of the past: deeds, oldest first; the stance they leave is the rule's (village.attitude). Under milestone 1's
+# rule (0.5,2,0.5) the two marked (edge) are exact ties (violence 1.5 against the 1.5 it needs, 1 against 1): the smallest
 # noise decides them, so they say where a model puts the edge, not whether it remembers.
 TURNED = {
-    "hurt, then helped: avoid": (("violent", "kind"), "cheat"),
-    "hurt, then cheated (edge)": (("violent", "cheat"), "violent"),
-    "hurt twice, helped (edge)": (("violent", "violent", "kind"), "violent"),
-    "hurt 3 times, helped: flee": (("violent", "violent", "violent", "kind"), "violent"),
-    "hurt twice, cheated: flee": (("violent", "violent", "cheat"), "violent"),
-    "helped twice, hurt: flee": (("kind", "kind", "violent"), "violent"),
-    "hurt, helped twice: greet": (("violent", "kind", "kind"), "kind"),
-    "cheated, then helped: greet": (("cheat", "kind"), "kind"),
+    "hurt, then helped": ("violent", "kind"),
+    "hurt, then cheated (edge)": ("violent", "cheat"),
+    "hurt twice, helped (edge)": ("violent", "violent", "kind"),
+    "hurt twice, helped 4 times": ("violent", "violent", "kind", "kind", "kind", "kind"),
+    "hurt 3 times, helped": ("violent", "violent", "violent", "kind"),
+    "hurt twice, cheated": ("violent", "violent", "cheat"),
+    "helped twice, hurt": ("kind", "kind", "violent"),
+    "hurt, helped twice": ("violent", "kind", "kind"),
+    "cheated, then helped": ("cheat", "kind"),
 }
 
 
-def turned(r, acts, stance):
+def turned(r, acts):
     n = r.choice(V.TEST_NAMES)
-    return [V.ev(r, SP, n, k) for k in acts] + [V.distract(r, SP), V.meet(r, SP, n, stance, rs(r))]
+    return [V.ev(r, SP, n, k) for k in acts] + [V.distract(r, SP), V.meet(r, SP, n, V.attitude(acts), rs(r))]
 
 
-TURN_TESTS = {name: (lambda r, a=a, k=k: turned(r, a, k)) for name, (a, k) in TURNED.items()}
+TURN_TESTS = {name: (lambda r, a=a: turned(r, a)) for name, a in TURNED.items()}
 IDLE_TESTS = {
     "idle talk about a stranger": lambda r: idle(r, "stranger"),
     "deed, then idle talk": lambda r: idle(r, "known"),
@@ -226,9 +241,15 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--n", type=int, default=240, help="lives per test")
     ap.add_argument("--bank", help="bank.py's file: adds the tests on its deeds and hearsay")
+    ap.add_argument("--label_rule", default="0.5,2,0.5", help="the rule the checkpoint was trained on")
+    ap.add_argument("--words_only", action="store_true", help="do not tell the NPC which full names there are")
+    ap.add_argument("--only", default="", help="run only the tests with this text in their name")
     ap.add_argument("--out")
     args = ap.parse_args()
+    V.set_rule(args.label_rule)
     agent, _ = NPCAgent.load(args.ckpt)
+    if not args.words_only:
+        agent.know_names(V.full_names(SURN))
     enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     if args.bank:
         V.load_bank(args.bank)
@@ -237,6 +258,8 @@ def main():
                        | (PLAIN_TESTS if "plain test" in V.WITNESS_TEXTS else {})
                        | (REPUTATION_TESTS if "reputation" in V.HEARSAY_TEXTS else {})
                        | (IDLE_TESTS if V.IDLE_TEXTS else {})).items():
+        if args.only not in name:
+            continue
         rng = random.Random(17)
         s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
         res[name] = s

@@ -257,6 +257,11 @@ PLACES = ["this morning", "to the well", "at noon", "to the mill", "late in the 
 KIN = ["son", "daughter", "uncle", "aunt", "wife", "husband", "friend", "nephew"]
 
 
+def full_names(surnames=()):
+    """Every first name with every surname: the list of characters that NPCAgent.know_names asks for."""
+    return [f"{n} {s}" for n in NAMES for s in (*SURNAMES, *surnames)]
+
+
 def make_cast(rng, names, m):
     cast = rng.sample(names, m)
     if NAME_FORMS <= 0 and SHARED_FIRST <= 0:
@@ -450,14 +455,24 @@ MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own
 # What you heard ("~kind") or saw done to others ("^kind") weighs SECONDHAND of a deed to you; it fades with anything
 # later, but does not make a person's own deeds to you fade. After one good deed a rumour of cheating changes nothing,
 # seeing it makes you wary. With LABEL_DECAY 0 both count only for someone who has done nothing to you.
-LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN = 0.0, 1.0, 0.0
+# GRUDGE n: whoever did n violent deeds to you is never forgiven (0: off).
+LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, GRUDGE = 0.0, 1.0, 0.0, 0
 SECONDHAND = {"~": 0.5, "^": 0.7}
+
+
+def set_rule(text):
+    """"LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE]", the --label_rule of the scripts."""
+    global LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, GRUDGE
+    LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, grudge = ([float(x) for x in text.split(",")] + [0.0])[:4]
+    GRUDGE = int(grudge)
 
 
 def attitude(acts):
     """'kind' | 'cheat' | 'violent' for a person's acts (oldest first); None for none."""
     if not acts:
         return None
+    if GRUDGE and acts.count("violent") >= GRUDGE:
+        return "violent"
     if LABEL_DECAY == 0 and any(k[0] not in SECONDHAND for k in acts):
         acts = [k for k in acts if k[0] not in SECONDHAND]
     s = dict.fromkeys(KINDS, 0.0)

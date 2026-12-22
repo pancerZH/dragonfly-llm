@@ -206,12 +206,12 @@ def main():
     ap.add_argument("--actions", default="test", choices=("test", "test2"))
     ap.add_argument("--seed", type=int, default=202)
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN "
+    ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE] "
                                                           "(0,1,0: only the latest act counts)")
     ap.add_argument("--memory_only", action="store_true", help="skip the summary / ICL baselines")
     ap.add_argument("--out")
     args = ap.parse_args()
-    V.LABEL_DECAY, V.VIOLENT_WEIGHT, V.MIXED_MARGIN = map(float, args.label_rule.split(","))
+    V.set_rule(args.label_rule)
     for k in V.KINDS:
         V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
     if args.all_names:
