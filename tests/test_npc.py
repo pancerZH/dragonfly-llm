@@ -361,13 +361,16 @@ def test_a_witnessed_deed_is_recorded_for_the_doer_only_and_weighs_between_rumou
 def test_the_erase_gate_adds_to_an_impression_without_wiping_it():
     static, agent = tiny_agent(), tiny_agent(erase_gate=True)
     agent.load_state_dict(static.state_dict(), strict=False)
-    ids, mask, last, cand = batch()
-    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
+    _, mask, last, _ = batch()
+    h, u = torch.randn(3, 6, 32), torch.nn.functional.normalize(torch.randn(3, 6, 32), dim=-1)
+
+    def write(a, W):  # the head alone: inside the LM an earlier memory also changes the states that are written from
+        return a.write_head.write(h, u, mask.float(), last, W)[0]
+
     with torch.no_grad():
-        _, first, _ = static.step(ids, mask, last, cand, s, W0)
-        _, tied, _ = static.step(ids, mask, last, cand, s, first)
-        assert torch.equal(agent.step(ids, mask, last, cand, s, W0)[1], first)  # nothing to erase yet
+        first = write(static, agent.init_W(3, "cpu"))
+        assert torch.equal(write(agent, agent.init_W(3, "cpu")), first)  # nothing to erase yet
         agent.write_head.erase.bias.fill_(30.0)
-        assert torch.allclose(agent.step(ids, mask, last, cand, s, first)[1], tied, atol=1e-6)
+        assert torch.allclose(write(agent, first), write(static, first), atol=1e-6)
         agent.write_head.erase.bias.fill_(-30.0)
-        assert torch.allclose(agent.step(ids, mask, last, cand, s, first)[1], 2 * first, atol=1e-5)
+        assert torch.allclose(write(agent, first), 2 * first, atol=1e-6)
