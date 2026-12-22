@@ -119,17 +119,19 @@ export class World {
 
   // -- walking and the day ------------------------------------------------------------------------------------
   wake(p) {
-    const [x, y] = BUILDINGS[p.inn ? "tavern" : p.home].door;
+    const [x, y] = BUILDINGS[p.home].door, bed = p.inn && this.spot(p, SPOTS.tavern); // lodgers come out into the tavern yard
     Object.assign(p, {
-      x, y, px: x, py: y, dir: "down", goal: null, stay: 0, busy: null, busyUntil: 0, inside: false, inn: false, asked: false, shopped: false,
+      x: bed ? bed.x : x, y: bed ? bed.y : y, dir: "down", goal: null, stay: 0, busy: null, busyUntil: 0, inside: false, inn: false, asked: false, shopped: false,
       hunger: clamp(0.1 + 0.3 * this.rng.gauss()), fatigue: -0.8 + 0.1 * this.rng.next(),
+      effort: 0.002 + 0.0065 * this.rng.next(), // a light day or a hard one: by bedtime about half are tired
     });
+    p.px = p.x; p.py = p.y;
   }
 
   move(p) {
     p.px = p.x; p.py = p.y;
     p.hunger = clamp(p.hunger + 0.009);
-    p.fatigue = clamp(p.fatigue + 0.0095);
+    p.fatigue = clamp(p.fatigue + p.effort);
     p.fear += (REST_FEAR - p.fear) * 0.03;
     if (p.inside) return;
     if (p.busy && this.t >= p.busyUntil) p.busy = null;
