@@ -120,18 +120,19 @@ So the model learned to read what happened and to act on what it holds against s
 
 | Test (held-out names, deeds and wordings) | Right, three seeds |
 |---|---|
-| One deed, one or three people | 0.97–1.00 |
-| Who did it: long and full names, a shared first name, "he", "the baker" | 0.96–1.00 |
-| A deed worded in ways the training never used | 0.92–0.95 |
-| Hearsay about one or three people | 0.90–0.93 |
-| A deed seen done to someone else, in either word order | 0.90–0.95 |
-| Hurt you, then helped you once: still avoided | 0.97–0.98 |
-| Helped or hurt you, then a rumour says the opposite: unmoved | 0.95–0.97 |
-| Small talk about a stranger leaves them a stranger | 0.90–0.95 |
-| A village of 100 over 4,000 steps: people it knows | 0.95–0.97 |
-| The same village: strangers | 0.97–1.00 |
+| One deed, one or three people | 0.96–1.00 |
+| Who did it: long and full names, a shared first name, "he", "the baker" | 0.95–1.00 |
+| A deed worded in ways the training never used | 0.93–0.95 |
+| Hearsay about one or three people | 0.93 |
+| A deed seen done to someone else, told at length, in either word order | 0.86–0.93 |
+| The same in the plainest words ("You see Sam punch Mara.") | 0.90–0.92 |
+| Hurt you, then helped you once: still avoided | 0.97–1.00 |
+| Helped or hurt you, then a rumour says the opposite: unmoved | 0.95–0.96 |
+| Small talk about a stranger leaves them a stranger | 0.95–0.96 |
+| A village of 100 over 4,000 steps: people it knows | 0.96–0.97 |
+| The same village: strangers | 1.00 |
 
-The stance also carries over to options it never saw in training: asked to lend a horse, an NPC agrees with probability 0.94–0.96 for someone who helped it and 0.04–0.13 for someone who hurt it. It is weaker and less even for cheats.
+The stance also carries over to options it never saw in training: asked to lend a horse, an NPC agrees with probability 0.87–0.93 for someone who helped it and 0.05–0.11 for someone who hurt it. For cheats it is weaker and differs from seed to seed (0.33–0.66).
 
 **Limits.** Only three kinds of deed are remembered. Options must be single tokens. Free speech (`say`) is experimental and untrained. The training sentences and most test sentences were written and labelled by one chat model, so both lean towards what that model finds clear.
 
@@ -143,6 +144,16 @@ scripts/npc_train.sh 1            # -> ckpt/npc-m1-s1.pt
 scripts/npc_accept.sh m1-s1       # every check above, about 7 minutes
 python3 scripts/npc_table.py m1-s1
 ```
+
+**The village.** Twelve villagers in the browser; the model runs behind the page and remembers and decides for them.
+
+```bash
+uv run --group llm python -m dragonfly.npc.serve --ckpt ckpt/npc-m1-s1.pt     # then open http://localhost:8010/village/
+node web/village/tools/soak.mjs --url http://localhost:8010/api --seeds 1     # 160 days without the page
+node web/village/tools/record.mjs --url http://localhost:8010/api             # a recording the page plays without a model
+```
+
+Walking, the daily round, hunger and who feels like doing what are ordinary game rules. What somebody makes of what they lived through, heard or saw, whether they greet, avoid or run, buy or rent a bed is the model's; the page marks which is which. A table shows what everybody makes of everybody, and which sentences it came from. You can step in: help, cheat or hit someone, ask a favour, spread a rumour, wipe a memory or swap two people's. Without a backend the page plays the recording if there is one, and otherwise a stand-in that follows the rule.
 
 ## Quick Start
 

@@ -11,3 +11,4 @@ data/
 web/node_modules/
 web/model/
 web/vendor/
+web/village/recording.json
