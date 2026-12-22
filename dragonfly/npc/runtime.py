@@ -1,5 +1,5 @@
-"""Game-facing runtime: many NPCs sharing one frozen base. An NPC is only its memory W (d x k floats, 64 KB
-on the 1.7B base) and its drives; the base and the trained heads are shared, so adding an NPC costs no weights.
+"""Game-facing runtime: many NPCs sharing one frozen base. An NPC is only its memory W (256 KB for the
+milestone 1 models) and its drives; the base and the trained heads are shared, so adding an NPC costs no weights.
 
     pool = NPCPool.load("ckpt/npc-....pt")
     pool.add("mira")
@@ -61,7 +61,8 @@ class NPCPool:
 
     # -- life ----------------------------------------------------------------------------------------------
     def _encode(self, npcs, texts):
-        rows = [self.tok(t)["input_ids"] for t in texts]
+        # a leading space, as in training: without it some names split into pieces with other keys ("Leo" -> "Le", "o")
+        rows = [self.tok(t if t[:1].isspace() else " " + t)["input_ids"] for t in texts]
         L = max(map(len, rows))
         ids = torch.tensor([r + [self.tok.pad_token_id] * (L - len(r)) for r in rows], device=self.dev)
         mask = torch.tensor([[1] * len(r) + [0] * (L - len(r)) for r in rows], device=self.dev)

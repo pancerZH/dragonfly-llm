@@ -607,3 +607,11 @@ def test_a_name_that_opens_the_sentence_can_be_written_to():
             head.gate_tok.weight.copy_(h[:, skip] * 5)
             who = head.read(h, mask, last)[0]
             assert who.argmax(1).item() == skip and (who[0, :skip] < -1e3).all()
+
+
+def test_the_runtime_reads_a_sentence_the_same_with_or_without_a_leading_space():
+    a, b = tiny_pool(), tiny_pool()
+    for pool, text in ((a, " Leo hit you."), (b, "Leo hit you.")):
+        pool.add("x")
+        pool.observe({"x": text})
+    assert torch.equal(a.W["x"], b.W["x"])
