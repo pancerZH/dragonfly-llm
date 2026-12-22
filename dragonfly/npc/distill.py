@@ -1,17 +1,6 @@
-"""Context distillation for open text: the NPC with nothing in context should write like the plain LM
-that reads, in plain words, what the NPC knows and feels (village.summary_text).
-
-After a training life, one probe per life: a person it knows (or a stranger) and a drive state are
-chosen, the teacher (frozen LM, W = 0, s = 0) reads `summary + prompt` and samples a continuation, and
-the student (the same LM with the life's W and the drives) reads `prompt + continuation`. The loss is
-KL(teacher || student) over the whole vocabulary at every continuation position; its gradient reaches
-the write heads through the life (BPTT) and M_phys through the drives.
-
-Sequence-level (seq_distill_loss): a teacher with another vocabulary (teacher_llm.py, a big chat model)
-wrote one continuation per probe of a fixed pool of training lives; the student learns its words by
-cross-entropy.
-
-The prompts here are training prompts; open_gen.py keeps its own three as held-out tasks.
+"""Sequence-level distillation for speech (experimental): a big chat model (teacher_llm.py) wrote one continuation per
+probe of a fixed pool of training lives, and the NPC, with nothing in context but its memory and drives, learns its words
+by cross-entropy. The prompts here are training prompts; open_gen.py keeps its own three as held-out tasks.
 """
 
 from __future__ import annotations
@@ -55,42 +44,6 @@ def _pad(rows, pad):
     ids = torch.tensor([r + [pad] * (L - len(r)) for r in rows], device="cuda")
     mask = torch.tensor([[1] * len(r) + [0] * (L - len(r)) for r in rows], device="cuda")
     return ids, mask
-
-
-@torch.no_grad()
-def teacher(agent, tok, pre, S, P, n_new, temp):
-    """Sample n_new tokens from the plain LM after summary + prompt; return them and the teacher's
-    log-probs at the positions predicting them (B, n_new, vocab)."""
-    rows = [pre + s + p for s, p in zip(S, P)]
-    new = [[] for _ in rows]
-    for _ in range(n_new):
-        ids, mask = _pad([r + n for r, n in zip(rows, new)], tok.pad_token_id)
-        last = mask.sum(1) - 1
-        h = agent.base_hidden(ids, mask)[torch.arange(len(rows), device="cuda"), last]
-        nxt = torch.multinomial(F.softmax(agent.lm.lm_head(h).float() / temp, -1), 1)[:, 0].tolist()
-        for n, x in zip(new, nxt):
-            n.append(x)
-    ids, mask = _pad([r + n for r, n in zip(rows, new)], tok.pad_token_id)
-    pos = torch.tensor([[len(r) - 1 + j for j in range(n_new)] for r in rows], device="cuda")
-    h = agent.base_hidden(ids, mask)[torch.arange(len(rows), device="cuda")[:, None], pos]
-    return new, F.log_softmax(agent.lm.lm_head(h).float(), -1)
-
-
-def distill_loss(agent, tok, rng, lives, W, n_new=24, temp=1.0):
-    """KL(teacher || student) at the continuation positions, one probe per life, W the lives' memory."""
-    probes = [probe(rng, life) for life in lives]
-    pre = tok("")["input_ids"]  # BOS where the tokenizer adds one
-    S = [tok(s, add_special_tokens=False)["input_ids"] for s, _, _ in probes]
-    P = [tok(p, add_special_tokens=False)["input_ids"] for _, p, _ in probes]
-    new, t_lp = teacher(agent, tok, pre, S, P, n_new, temp)
-    rows = [pre + p + n for p, n in zip(P, new)]
-    ids, mask = _pad(rows, tok.pad_token_id)
-    state = torch.tensor([s for _, _, s in probes], device="cuda", dtype=torch.float)
-    last = mask.sum(1) - 1
-    h = agent.step(ids, mask, last, ids[:, :1], state, W, write=False, return_hidden=True)[3]
-    pos = torch.tensor([[len(pre) + len(p) - 1 + j for j in range(n_new)] for p in P], device="cuda")
-    s_lp = F.log_softmax(agent.lm.lm_head(h[torch.arange(len(rows), device="cuda")[:, None], pos]).float(), -1)
-    return (t_lp.exp() * (t_lp - s_lp)).sum(-1).mean()
 
 
 def seq_distill_loss(agent, tok, items, W):

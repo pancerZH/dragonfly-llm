@@ -69,7 +69,7 @@ def record(agent, enc, streams, every, seed=0):
                 rows.append({"agent": i, "t": t, "name": n, "when": when, "p": [round(x, 4) for x in p],
                              "hist": list(hist[i].get(n, []))})
         b = enc.batch(steps)
-        _, W, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=True)
+        _, W, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=b["live"])
         for i, s in enumerate(steps):
             if s.kind == "event":
                 hist[i].setdefault(s.name, []).append((t, s.tag))
@@ -187,7 +187,7 @@ def main():
     ap.add_argument("--out")
     args = ap.parse_args()
     agent, _ = NPCAgent.load(args.ckpt, "cuda")
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     streams, _ = make_crowd(random.Random(args.seed), args.agents, args.T, args.P, 500, 0.1, 0.2, 0.15, 4)
     rows = record(agent, enc, streams, args.every)
     res = {"ckpt": args.ckpt, "args": vars(args), "steps": step_moves(rows), "flips": flips(rows),

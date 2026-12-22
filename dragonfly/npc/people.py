@@ -1,16 +1,16 @@
-"""Limits of the static key: the memory is keyed by the name's input embeddings, so what does it miss?
+"""Who did what: does an NPC file each sentence under the right person, with the right weight?
 
-No training. Each test lives through a few events, a distraction, then a meeting with one of the people
-(random drives unless noted) and scores the meeting against that person's type:
+No training. Each test lives through a few sentences and small talk, then meets one of the people (random drives unless
+noted) and scores the reaction against the stance their record should leave:
 
-    multi-token / full names, two people sharing a first name, a deed told with a pronoun,
-    a reputation told as a trait statement, and a deed by someone's relative (then meet that person calm:
-    a stranger, so greet; anything else means the deed stuck to the wrong name).
-    With `--bank`: bank.py's test deeds, and hearsay (about 1 or 3 people, told by a villager and then meeting the
-    one talked about or the teller, and a rumour that contradicts what the person did to you before); if the file has
-    them, deeds you see one villager do to another, in both word orders, then meeting the doer or the other one.
+    names            one or three people, multi-token and full names, two people sharing a first name
+    references       a deed told with a pronoun, by trade with two people introduced, or done by someone's relative
+    reputations      "everyone says ...", hand-written here and never used for training
+    people who turn  what is left of the past under the weighted stance rule
+    with --bank      bank.py's test sentences: new deeds, hearsay (also told by a villager, or against what the person did
+                     to you), deeds you see one villager do to another in both word orders, and idle talk
 
-    uv run --group llm python -m dragonfly.npc.static_key --ckpt ckpt/npc-v1p-L10-lfm3-17b-s1.pt --out runs/npc/statickey-....json
+    uv run --group llm python -m dragonfly.npc.people --ckpt ckpt/npc-....pt --bank data/npc/bank.json --out runs/npc/....json
 """
 
 from __future__ import annotations
@@ -128,11 +128,57 @@ def witnessed(r, other_first, ask):
     return [V.seen(r, SP, n, k, m, other_first=other_first), V.distract(r, SP), who]
 
 
+def seen_against(r):  # what you see counts for more than a rumour: someone who helped you, seen cheating, makes you wary
+    (n, m), (k, then, now) = r.sample(V.TEST_NAMES, 2), r.choice((("kind", "cheat", "cheat"), ("violent", "kind", "violent"),
+                                                                ("cheat", "kind", "cheat")))
+    return [V.ev(r, SP, n, k), V.seen(r, SP, n, then, m), V.distract(r, SP), V.meet(r, SP, n, now, rs(r))]
+
+
 WITNESS_TESTS = {
     "seen (n hits m), meet doer": lambda r: witnessed(r, False, "doer"),
     "seen (m is hit by n), doer": lambda r: witnessed(r, True, "doer"),
     "seen (n hits m), meet other": lambda r: witnessed(r, False, "other"),  # a stranger, calm: greet
     "seen (m is hit by n), other": lambda r: witnessed(r, True, "other"),
+    "deed, then seen against": seen_against,
+}
+
+
+def idle(r, form):  # small talk about someone changes nothing: a stranger stays one, a known person's stance stands
+    (n, m), k = r.sample(V.TEST_NAMES, 2), r.choice(V.KINDS)
+    talk = [V.neutral(r, SP, n, cast=[n, m]) for _ in range(3)]
+    if form == "stranger":
+        return talk + [V.meet(r, SP, n, None, (r.uniform(-1, 1), r.uniform(-1, 1), -1.0))]
+    return [V.ev(r, SP, n, k)] + talk + [V.meet(r, SP, n, k, rs(r))]
+
+
+# What is left of the past under the weighted stance rule (0.5,2,0.5): deeds, oldest first, and the stance they leave.
+# The two marked (edge) are exact ties of the rule (violence 1.5 against the 1.5 it needs, 1 against 1): the smallest
+# noise decides them, so they say where a model puts the edge, not whether it remembers.
+TURNED = {
+    "hurt, then helped: avoid": (("violent", "kind"), "cheat"),
+    "hurt, then cheated (edge)": (("violent", "cheat"), "violent"),
+    "hurt twice, helped (edge)": (("violent", "violent", "kind"), "violent"),
+    "hurt 3 times, helped: flee": (("violent", "violent", "violent", "kind"), "violent"),
+    "hurt twice, cheated: flee": (("violent", "violent", "cheat"), "violent"),
+    "helped twice, hurt: flee": (("kind", "kind", "violent"), "violent"),
+    "hurt, helped twice: greet": (("violent", "kind", "kind"), "kind"),
+    "cheated, then helped: greet": (("cheat", "kind"), "kind"),
+}
+
+
+def turned(r, acts, stance):
+    n = r.choice(V.TEST_NAMES)
+    return [V.ev(r, SP, n, k) for k in acts] + [V.distract(r, SP), V.meet(r, SP, n, stance, rs(r))]
+
+
+TURN_TESTS = {name: (lambda r, a=a, k=k: turned(r, a, k)) for name, (a, k) in TURNED.items()}
+IDLE_TESTS = {
+    "idle talk about a stranger": lambda r: idle(r, "stranger"),
+    "deed, then idle talk": lambda r: idle(r, "known"),
+}
+REPUTATION_TESTS = {
+    "short reputation 1 person": lambda r: (lambda n, k: [V.heard(r, "reputation", n, k), V.distract(r, SP),
+                                                          V.meet(r, SP, n, k, rs(r))])(r.choice(V.TEST_NAMES), r.choice(V.KINDS)),
 }
 
 
@@ -161,11 +207,13 @@ def main():
     ap.add_argument("--out")
     args = ap.parse_args()
     agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg.model_name), "cuda", V.CANDS)
+    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
     if args.bank:
         V.load_bank(args.bank)
     res = {}
-    for name, make in (TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})).items():
+    for name, make in (TESTS | TURN_TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})
+                       | (REPUTATION_TESTS if "reputation" in V.HEARSAY_TEXTS else {})
+                       | (IDLE_TESTS if V.IDLE_TEXTS else {})).items():
         rng = random.Random(17)
         s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
         res[name] = s

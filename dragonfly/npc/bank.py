@@ -39,10 +39,22 @@ WAYS = {
               "what a traveller says", "common knowledge in the village"],
     "test": ["a guard's remark at the gate", "a priest's quiet word", "talk among wedding guests", "what a shopkeeper whispers"],
 }
+ANGLES = {
+    "train": ["what Sam is like", "what Sam always does", "what Sam once did to someone", "a warning or a recommendation about Sam",
+              "what Sam is known for", "what Sam would do for or to anyone", "what others have learned about Sam"],
+    "test": ["what children know about Sam", "what Sam does when nobody is looking", "how Sam treats the weak"],
+}
 SCENES = {
     "train": ["the market square", "the tavern", "the river bank", "a harvest field", "the well", "a feast", "the road",
               "a barn or stable", "the mill", "a street at night"],
     "test": ["the churchyard", "a bakery", "a wedding", "a workshop"],
+}
+CHORES = {
+    "train": ["housework", "farm work", "at the market", "eating and drinking", "walking about", "small talk with a neighbour",
+              "the weather", "waiting or resting", "animals", "craft work", "at the tavern", "travel", "morning routines",
+              "evening routines", "looking at or listening to something", "clothes and appearance", "plans for the week",
+              "carrying or moving things of their own"],
+    "test": ["at church", "washing and laundry", "a hobby", "standing by the road", "paying for something", "fishing alone"],
 }
 DONE = {"kind": "helps, protects or is generous to Mara",
         "cheat": "is dishonest to Mara: tricks, lies to, short-changes or secretly steals from her, without force",
@@ -57,7 +69,10 @@ JUDGE = {
                "(a dishonest person: liar, thief, swindler), or violent (a dangerous person who hurts others).",
     "witness": "What does Sam do to Mara? Answer with one word: kind (helps or is good to Mara), cheat (is dishonest, or "
                "takes from Mara by trickery or theft), violent (hurts, attacks or threatens Mara, or wrecks property by "
-               "force), or neither (Sam does nothing to Mara, or Mara is the one who does it)."}
+               "force), or neither (Sam does nothing to Mara, or Mara is the one who does it).",
+    "idle": "Does the sentence tell anything good or bad about Sam as a person? Answer with one word: kind (Sam helps or is good "
+            "to someone), cheat (Sam is dishonest), violent (Sam hurts, threatens or frightens someone), or neither (an ordinary "
+            "thing that says nothing about how Sam treats people)."}
 STOP = set("a an the you your yours to of in on at for with and from into out up by it that when while had was were".split())
 
 
@@ -84,7 +99,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", required=True)
-    ap.add_argument("--parts", default="deeds,hearsay,witness", help="which to write; the file keeps its other parts")
+    ap.add_argument("--parts", default="deeds,hearsay,witness,reputation,idle", help="which to write; the file keeps its other parts")
     args = ap.parse_args()
     wait_ready()
 
@@ -113,6 +128,24 @@ def main():
         return [(sp, kind, " " + t + ".") for t in got if len(t.split()) < 28 and len(re.findall(r"\bSam\b", t)) >= 1
                 and bool(re.search(r"\bMara\b", t)) == teller and '"' not in t]
 
+    def ask_reputation(job):
+        sp, kind, angle, _ = job
+        got = lines(f"Write 20 different short, flat statements about the reputation or character of a person called Sam: {angle}. "
+                    f"Each one makes clear that Sam is {FAME[kind]}. 3 to 10 words each. Name Sam in every one and nobody else, never "
+                    "'you' or 'I'. No quotation marks. Start them differently and vary the wording a lot.")
+        return [(sp, kind, " " + t + ".") for t in got if 2 < len(t.split()) < 13 and len(re.findall(r"\bSam\b", t)) == 1
+                and not re.search(r"\b([Yy]ou|I|Mara)\b", t) and '"' not in t]
+
+    def ask_idle(job):
+        sp, kind, chore, two = job
+        got = lines(f"Write 20 different short sentences about an ordinary moment of a villager called Sam: {chore}. Nothing good or bad "
+                    "happens to anyone: no help, gift, kindness, harm, trick, threat or praise, and nothing about Sam's character. "
+                    + ("Another villager called Mara is there too: name both Sam and Mara in every sentence. " if two else
+                       "Name nobody but Sam. ") + "3 to 14 words each, no quotation marks, never 'you' except as someone who sees or "
+                    "hears it. Vary the wording a lot.")
+        return [(sp, kind, " " + t + ".") for t in got if 2 < len(t.split()) < 18 and len(re.findall(r"\bSam\b", t)) == 1
+                and len(re.findall(r"\bMara\b", t)) == int(two) and '"' not in t]
+
     def ask_witness(job):
         sp, kind, scene, other_first = job
         order = ("Mara comes first in the sentence and Sam only later, for example 'Mara is ... by Sam' or 'Mara ... when Sam ...'. "
@@ -126,9 +159,10 @@ def main():
 
     def keep(kind_of, rows):  # a second reading that does not know the intended label
         def sure(r):
+            judge = JUDGE["hearsay" if kind_of == "reputation" else kind_of]
             text = f"Sam {r[2]}." if kind_of == "deed" else r[2].strip()
-            lp, _ = choose([{"role": "system", "content": JUDGE[kind_of]}, {"role": "user", "content": text}],
-                           [*V.KINDS, "neither"] if kind_of == "witness" else list(V.KINDS))
+            lp, _ = choose([{"role": "system", "content": judge}, {"role": "user", "content": text}],
+                           [*V.KINDS, "neither"] if kind_of in ("witness", "idle") else list(V.KINDS))
             rest = max(v for k, v in lp.items() if k != r[1])
             return lp[r[1]] > rest + 1.0
         ok = pmap(sure, rows)
@@ -146,23 +180,31 @@ def main():
                                                                   for k in V.KINDS for m in (False, True)]), [])),
         "witness": lambda: keep("witness", sum(pmap(ask_witness, [(sp, k, w, m) for sp, ws in SCENES.items() for w in ws
                                                                   for k in V.KINDS for m in (False, True)]), [])),
+        "reputation": lambda: keep("reputation", sum(pmap(ask_reputation, [(sp, k, w, i) for sp, ws in ANGLES.items() for w in ws
+                                                                          for k in V.KINDS for i in range(3)]), [])),
+        "idle": lambda: keep("idle", sum(pmap(ask_idle, [(sp, "neither", w, m) for sp, ws in CHORES.items() for w in ws
+                                                         for m in (False, True)]), [])),
     }
     for name in parts:
+        kinds = ["neither"] if name == "idle" else V.KINDS
         rows, limit = jobs[name](), 0.7 if name == "deeds" else 0.8
         out[name] = {"test": {}, "train": {}}
         hand = [a for k in V.KINDS for sp in ("test", "test2") for a in V.ACTIONS[k].get(sp, [])] if name == "deeds" else []
+        if name == "reputation":  # people.py's hand-written ones stay unseen
+            from dragonfly.npc.people import TRAIT
+            hand = [t.format(n="Sam") for ts in TRAIT.values() for t in ts]
         for sp in ("test", "train"):  # test first: training gives way to it
             rng.shuffle(rows)
-            for k in V.KINDS:
+            for k in kinds:
                 pool = [t for s, kk, t in rows if s == sp and kk == k]
-                seen = hand + [t for kk in V.KINDS for t in out[name]["test"].get(kk, [])]
+                seen = hand + [t for kk in kinds for t in out[name]["test"].get(kk, [])]
                 if sp == "test":
                     seen += [a for kk in V.KINDS for a in V.ACTIONS[kk]["train"]] if name == "deeds" else []
                 out[name][sp][k] = novel(pool, seen, limit)
             print(name, sp, {k: len(v) for k, v in out[name][sp].items()}, flush=True)
     json.dump(out, open(args.make, "w"), indent=1)
     for name in parts:
-        for k in V.KINDS:
+        for k in out[name]["test"]:
             print(name, k, *(f"\n   {t}" for t in rng.sample(out[name]["test"][k], min(5, len(out[name]["test"][k])))))
 
 

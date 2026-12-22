@@ -220,6 +220,7 @@ class Step:
     cand: str = "meet"
     name: str | None = None
     tag: str = ""             # evaluation bucket, e.g. "meet:violent"
+    record: str = ""          # an event: what goes on `name`'s record ("cheat", "~cheat" heard, "^cheat" seen), if anything
 
 
 @dataclass
@@ -235,14 +236,14 @@ def _t(rng, table, split):
 
 def ev(rng, split, n, kind, s=(0.0, 0.0, 0.0)):
     text = " " + rng.choice(PREFIX.get(split, PREFIX["test"])) + f"{n} {rng.choice(ACTIONS[kind][split])}."
-    return Step(text, "event", s, name=n, tag=kind)
+    return Step(text, "event", s, name=n, tag=kind, record=kind)
 
 
-# Other ways to name a person or tell a deed (static_key.py holds the held-out ones), as shares, all off by default:
+# Other ways to name a person or tell a deed (people.py holds the held-out ones), as shares, all off by default:
 # people with a full or a long (multi-token) name, casts where two share a first name, deeds told with a pronoun
 # ("n came by. Then she ..."), deeds done by n's relative (n gets nothing), and deeds told by trade with two people
 # introduced ("n is the baker and o is the smith. The baker ...": o gets nothing). In the last one no name token can
-# know who acted (a causal LM sees the deed later), so a static key has to file it under both or neither.
+# know who acted (a causal LM sees the deed later): only the finished sentence can point at the right one.
 NAME_FORMS = SHARED_FIRST = PRONOUN_DEEDS = KIN_DEEDS = TRADE_DEEDS = 0.0
 JOBS = {"train": ["baker", "miller", "weaver", "hunter", "tailor", "farmer", "mason", "butcher"],
         "test": ["blacksmith", "fisherman", "potter", "carpenter", "shepherd", "brewer"]}
@@ -294,6 +295,7 @@ def load_reworded(path, share):
 HEARSAY_TEXTS: dict[str, dict[str, list[str]]] = {}
 WITNESS_TEXTS: dict[str, dict[str, list[str]]] = {}
 HEARSAY = WITNESS = 0.0
+IDLE_TEXTS: dict[str, list[str]] = {}  # {split: [" Sam sweeps the porch.", " Sam talks to Mara by the well."]}: no one's record
 
 
 def load_bank(path):
@@ -303,28 +305,32 @@ def load_bank(path):
         ACTIONS[k]["train"] += [a for a in bank["deeds"]["train"][k] if a not in ACTIONS[k]["train"]]
         ACTIONS[k]["bank"] = bank["deeds"]["test"][k]
     HEARSAY_TEXTS.update(bank["hearsay"])
+    IDLE_TEXTS.update({sp: d["neither"] for sp, d in bank.get("idle", {}).items()})
+    if "reputation" in bank:  # short flat statements ("Sam would steal from a blind man"): hearsay too, tested apart
+        HEARSAY_TEXTS["train"] = {k: bank["hearsay"]["train"][k] + bank["reputation"]["train"][k] for k in KINDS}
+        HEARSAY_TEXTS["reputation"] = bank["reputation"]["test"]
     WITNESS_TEXTS.update(bank.get("witness", {}))
 
 
 def heard(rng, split, n, kind, teller=None, s=(0.0, 0.0, 0.0)):
     """You hear what n is like, from nobody in particular or from `teller`, about whom it says nothing."""
     return _about(rng.choice([t for t in HEARSAY_TEXTS[split][kind] if ("Mara" in t) == (teller is not None)]),
-                  n, kind, teller, s)
+                  n, kind, teller, s, "~")
 
 
 def seen(rng, split, n, kind, other, s=(0.0, 0.0, 0.0), other_first=None):
     """You see n do something to `other`; other_first picks the word order ("Mara is punched by Sam"), None = any."""
     return _about(rng.choice([t for t in WITNESS_TEXTS[split][kind] if other_first in (None, mara_first(t))]),
-                  n, kind, other, s)
+                  n, kind, other, s, "^")
 
 
 def mara_first(t):
     return t.index("Mara") < t.index("Sam")
 
 
-def _about(text, n, kind, other, s):
+def _about(text, n, kind, other, s, source=""):
     text = re.sub(r"\bMara\b", "{m}", re.sub(r"\bSam\b", "{n}", text))  # both at once: either name may be "Sam"
-    return Step(text.replace("{n}", n).replace("{m}", other or ""), "event", s, name=n, tag=kind)
+    return Step(text.replace("{n}", n).replace("{m}", other or ""), "event", s, name=n, tag=kind, record=source + kind)
 
 
 def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
@@ -334,7 +340,7 @@ def by_trade(rng, split, n, other, kind, s=(0.0, 0.0, 0.0)):
     job = {n: jn, other: jo}
     text = (f" {pair[0]} is the {job[pair[0]]} and {pair[1]} is the {job[pair[1]]}."
             f" Today the {jn} {rng.choice(ACTIONS[kind][split])}.")
-    return Step(text, "event", s, name=n, tag=kind)
+    return Step(text, "event", s, name=n, tag=kind, record=kind)
 
 
 def deed(rng, split, n, kind, acts, s, cast=()):
@@ -356,15 +362,19 @@ def deed(rng, split, n, kind, acts, s, cast=()):
     acts.setdefault(n, []).append(kind)
     if r < KIN_DEEDS + PRONOUN_DEEDS:
         text = f" {n} came by {rng.choice(PLACES)}. Then {rng.choice(['he', 'she'])} {rng.choice(ACTIONS[kind][split])}."
-        return Step(text, "event", s, name=n, tag=kind)
+        return Step(text, "event", s, name=n, tag=kind, record=kind)
     if r < KIN_DEEDS + PRONOUN_DEEDS + TRADE_DEEDS and len(cast) > 1:
         return by_trade(rng, split, n, rng.choice([o for o in cast if o != n]), kind, s)
     if REWORDED_SHARE > 0 and rng.random() < REWORDED_SHARE:
-        return Step(rng.choice(REWORDED[kind]).replace("{n}", n), "event", s, name=n, tag=kind)
+        return Step(rng.choice(REWORDED[kind]).replace("{n}", n), "event", s, name=n, tag=kind, record=kind)
     return ev(rng, split, n, kind, s)
 
 
-def neutral(rng, split, n, s=(0.0, 0.0, 0.0)):
+def neutral(rng, split, n, s=(0.0, 0.0, 0.0), cast=()):
+    if IDLE_TEXTS and rng.random() < 0.8:  # the hand-written ones are few, and a short reputation looks like them
+        others = [o for o in cast if o != n]
+        text = rng.choice([t for t in IDLE_TEXTS[split] if others or "Mara" not in t])
+        return Step(_about(text, n, "", rng.choice(others) if others else None, s).text, "neutral", s, name=n)
     return Step(_t(rng, NEUTRAL, split).format(n=n), "neutral", s, name=n)
 
 
@@ -422,6 +432,10 @@ def pick_other(rng, cast, life):
     return rng.choice(others) if others and rng.random() < 0.7 else rng.choice(cast)
 
 
+# Share of events in which someone with a record does another kind of thing than their latest one, and of decisions that
+# are about someone with a mixed record. Else 9 in 10 decisions follow the latest act alone, and the rest of the stance
+# rule (a brute who helps you once is still not trusted) is hardly ever asked for.
+TURNS = 0.0
 HUNGRY_TRADE = 0.4  # share of trades that put a known person against a strong hunger
 MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own read can answer
 
@@ -463,15 +477,22 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
     someone (labels from attitude(acts)); a meeting may be with an outsider, who never acts (a stranger)."""
     s = train_state(rng)
     r = rng.random()
+    mixed = [n for n in acts if len({k.lstrip("".join(SECONDHAND)) for k in acts[n]}) > 1] if TURNS > 0 else []
     if not life.steps and life.opens_with_event or r < 0.28:
+        if TURNS > 0 and acts and rng.random() < TURNS:
+            n = rng.choice(sorted(acts))
+            last = acts[n][-1].lstrip("".join(SECONDHAND))
+            return deed(rng, split, n, rng.choice([k for k in KINDS if k != last]), acts, s, cast)
         n = rng.choice(cast)
         return deed(rng, split, n, act_kind(n), acts, s, cast)
     if r < 0.36:
-        return neutral(rng, split, rng.choice(cast), s)
+        return neutral(rng, split, rng.choice(cast), s, cast)
     if r < 0.46:
         return distract(rng, split, s)
     if r < 0.68:
         n = rng.choice(outsiders) if outsiders and rng.random() < p_outsider else pick_other(rng, cast, life)
+        if mixed and rng.random() < TURNS:
+            n = rng.choice(mixed)
         return meet(rng, split, n, attitude(acts.get(n)), s)  # may be a stranger: fear decides
     if r < 0.82:
         if acts and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused

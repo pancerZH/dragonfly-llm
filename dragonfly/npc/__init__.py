@@ -1,16 +1,22 @@
-"""Dragonfly lifetime matrices on a frozen pretrained causal LM (village-NPC experiment).
+"""Village NPCs on a frozen pretrained causal LM: a memory of people and drives, read out in what the LM decides.
 
-    model        NPCAgent: frozen base + W_fast memory (read at the input embeddings) + M_phys drives
-    village      the world: names, events, meetings, trades, drives (held-out splits for every part)
-    train        training (python -m dragonfly.npc.train --model ... --save ...)
-    distill      open-text distillation from a summary-reading teacher (train --distill)
-    eval_village pre-registered village suite V1-V9
-    static_key   what a memory keyed by the name's input embeddings misses (pronouns, full names, ...)
-    crowd        many agents over a long life against ICL / summary baselines;  icl_prompt: the trained-prompt baseline
-    base_check   wiring and cost checks for a new base;  base_probe: linear probe of person type by depth
-    open_gen     zero-shot open generation, judged against no-memory / in-context / summary baselines
-    runtime      game-facing pool of NPCs (observe, choose, say);  stance: what an NPC makes of someone, from its memory
-    village_check  step 0 of the village demo: people acting on each other, headless
-    report       one summary per run from the result files in runs/npc
-    demo         free-text continuation from a trained NPC
+    runtime      NPCPool, the interface for a game: observe, set_drives, choose, save / restore; say (experimental)
+    model        NPCAgent: the frozen base, the read of the memory W, the drives M_phys
+    store        what is kept about a person and the formula by which a sentence changes it
+    train        training (scripts/npc_train.sh)
+
+    village      the training world: names, deeds, hearsay, meetings, trades, drives, the stance rule
+    bank         more deeds, hearsay, witnessed deeds and small talk, written and checked by a chat server
+    paraphrase   deeds in other writers' words, for training and as a test
+
+    Tests, all run by scripts/npc_accept.sh:
+    eval_village one-shot memory, capacity, drives against memory, the untouched base
+    people       who did what, reputations, people who turn
+    crowd        many NPCs over long lives in big villages, against in-context baselines (crowd_llm: a big chat model)
+    trajectory   how attitudes move, and drift when nothing happens
+
+    base_check   wiring and cost of a new base;  base_probe: how well a base reads a deed, by layer
+    The village demo (web/village): serve, the page's backend; stance, what an NPC makes of someone, from its memory;
+    village_check, can the model carry a village whose people act on each other
+    Speech (experimental): open_gen, judge_llm, teacher_llm, distill;  llm_api: the local chat server
 """

@@ -33,7 +33,8 @@ def choose(messages, options, **kw):
     it (an option split into several tokens is matched by its first one); -inf when none is there."""
     c = chat(messages, max_tokens=1, top_logprobs=20, **kw)
     lp = dict.fromkeys(options, -math.inf)
-    for t in c["logprobs"]["content"][0]["top_logprobs"]:
+    first = (c.get("logprobs") or {}).get("content") or [{"top_logprobs": []}]  # now and then a reply comes back empty
+    for t in first[0]["top_logprobs"]:
         w = t["token"].strip().lower()
         for o in options:
             if w and o.startswith(w):
