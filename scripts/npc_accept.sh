@@ -1,5 +1,8 @@
 #!/bin/bash
-# npc_accept.sh NAME: every milestone 1 check for ckpt/npc-NAME.pt (~15 min); results in runs/npc/accept-NAME/.
+# npc_accept.sh NAME: every milestone 1 check for ckpt/npc-NAME.pt (~7 min); results in runs/npc/accept-NAME/.
+# The reworded test sentences come from the local chat server, once:
+#   python -m dragonfly.npc.paraphrase --make runs/npc/paraphrase-events-clean.json --split test --n 600
+#   python -m dragonfly.npc.paraphrase --make runs/npc/paraphrase-bank.json --split bank --bank data/npc/bank.json --n 900
 set -e
 C=ckpt/npc-$1.pt; O=runs/npc/accept-$1; P="uv run --group llm python -m dragonfly.npc"; mkdir -p $O
 run() { local out=$1; shift; "$@" --ckpt $C --out $O/$out.json > $O/$out.log 2>&1; }

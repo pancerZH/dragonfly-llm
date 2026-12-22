@@ -97,12 +97,20 @@ def _torch_causal_conv1d_fn(hidden_states, weight, bias=None, activation=None, *
     return out.to(hidden_states.dtype)
 
 
+def _torch_causal_conv1d_update(hidden_states, conv_state, weight, bias=None, activation=None):
+    """The same for new positions after `conv_state` (B, C, k - 1), the inputs just before them; updates it in place."""
+    x = torch.cat([conv_state, hidden_states], -1)
+    conv_state.copy_(x[..., -conv_state.size(-1):])
+    return _torch_causal_conv1d_fn(x, weight, bias, activation)[..., -hidden_states.size(-1):]
+
+
 def use_torch_conv_if_wide(lm):
     """The causal-conv1d CUDA kernel takes widths 2-4 only (LFM3 uses 7): fall back to plain torch there."""
     modeling = sys.modules[type(lm).__module__]
     if hasattr(modeling, "causal_conv1d_fn") and any(
             isinstance(m, nn.Conv1d) and m.kernel_size[0] > 4 for m in lm.modules()):
         modeling.causal_conv1d_fn = _torch_causal_conv1d_fn
+        modeling.causal_conv1d_update = _torch_causal_conv1d_update
 
 
 class NPCAgent(nn.Module):

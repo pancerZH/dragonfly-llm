@@ -478,3 +478,13 @@ def test_a_model_is_saved_whole_and_one_that_learned_its_memory_update_is_refuse
     torch.save(blob, tmp_path / "old.pt")
     with pytest.raises(ValueError, match="npc-learned-store"):
         NPCAgent.load(tmp_path / "old.pt", "cpu")
+
+
+def test_the_wide_convolution_gives_the_same_word_by_word():
+    from dragonfly.npc.model import _torch_causal_conv1d_fn, _torch_causal_conv1d_update
+
+    x, weight, bias = torch.randn(2, 5, 12), torch.randn(5, 7), torch.randn(5)
+    whole = _torch_causal_conv1d_fn(x, weight, bias)
+    state = x[..., :6].clone()  # a cache holds the 6 inputs before the next position
+    parts = [_torch_causal_conv1d_update(x[..., i:j], state, weight, bias) for i, j in ((6, 7), (7, 8), (8, 12))]
+    assert torch.allclose(torch.cat(parts, -1), whole[..., 6:], atol=1e-6) and torch.equal(state, x[..., -6:])

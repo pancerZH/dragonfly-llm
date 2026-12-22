@@ -50,13 +50,16 @@ dragonfly/
   data.py       # coherent K=16 same-map developmental trajectory generator
   train.py      # single-stage joint BPTT trainer (Muon + AdamW + metabolic write cost)
   eval.py       # OOD 6-benchmark suite (F1, T1, T2, T3, T_cap, T_social) + write probe
+  npc/          # village NPCs on a frozen pretrained LM (see below; modules listed in npc/__init__.py)
 scripts/
   export_onnx.py         # ONNX life step + JS embedding table for web/
   check_web_parity.py    # recompute a JS tank rollout in PyTorch
+  npc_train.sh, npc_accept.sh, npc_table.py   # train a village NPC, run its acceptance tests, compare models
 web/                     # Cyber Tank browser game (see above)
 tests/
   test_core.py      # invariant, gradient, optimizer, and checkpoint tests
   test_pipeline.py  # encoding, generator, trainer, and eval pipeline tests
+  test_npc.py       # village NPCs;  test_npc_math.py: the exact statements of docs/math-model.md
 ```
 
 ## Cyber Tank (browser idle game)
@@ -92,6 +95,54 @@ python3 -m http.server -d . 8000                       # then open http://localh
 
 The Pages workflow (`.github/workflows/pages.yml`) vendors onnxruntime-web, downloads the model
 files pinned in `web/pages-model.json` from GitHub Releases, checks their SHA-256 and deploys.
+
+## Village NPCs on a pretrained LM (milestone 1)
+
+`dragonfly/npc` puts the same idea on a frozen pretrained model (LFM3-1.7B-Base): a village NPC that remembers what people did to it, or what it heard and saw of them, and has drives (hunger, fatigue, fear). The game asks it to pick from options the game supplies. All NPCs share one base; each is only 256 KB of memory and three numbers, and 64 of them decide at once in about 30 ms on a 16 GB desktop GPU.
+
+```python
+from dragonfly.npc.runtime import NPCPool
+
+pool = NPCPool.load("ckpt/npc-....pt")
+pool.add("mira")
+pool.observe({"mira": "Sam stole your purse at the market."})        # one sentence, any number of NPCs at once
+pool.set_drives("mira", hunger=0.8)
+pool.choose({"mira": ("Sam walks up to you. You", [" greet", " avoid", " flee"])})   # -> probabilities
+pool.save("village-state.pt")
+```
+
+**How it works.** A sentence is either lived through or decided on.
+
+- *Lived through:* the base reads it, and trained heads name the person it is about, the source (done to the NPC, heard, seen) and the kind of deed (kind, cheating, violent, or nothing). The memory then changes by a **fixed formula**: six numbers per person, where a new deed halves the old ones and hearsay never fades a deed (`store.py`).
+- *Decided on:* every name reads its numbers back into the base's input, and a second matrix adds the drives. How to act on an impression is trained; with an empty memory and drives at rest, the output is bit-identical to the plain LM.
+
+So the model learned to read what happened and to act on what it holds against someone. It did **not** learn how to remember or forgive: that rule is given. Letting it learn the rule is the next research question; [docs/math-model.md](docs/math-model.md) (in Chinese) has the derivations and what went wrong when we tried.
+
+| Test (held-out names, deeds and wordings) | Right, three seeds |
+|---|---|
+| One deed, one or three people | 0.97–1.00 |
+| Who did it: long and full names, a shared first name, "he", "the baker" | 0.96–1.00 |
+| A deed worded in ways the training never used | 0.92–0.95 |
+| Hearsay about one or three people | 0.90–0.93 |
+| A deed seen done to someone else, in either word order | 0.90–0.95 |
+| Hurt you, then helped you once: still avoided | 0.97–0.98 |
+| Helped or hurt you, then a rumour says the opposite: unmoved | 0.95–0.97 |
+| Small talk about a stranger leaves them a stranger | 0.90–0.95 |
+| A village of 100 over 4,000 steps: people it knows | 0.95–0.97 |
+| The same village: strangers | 0.97–1.00 |
+
+The stance also carries over to options it never saw in training: asked to lend a horse, an NPC agrees with probability 0.94–0.96 for someone who helped it and 0.04–0.13 for someone who hurt it. It is weaker and less even for cheats.
+
+**Limits.** Only three kinds of deed are remembered. Options must be single tokens. Free speech (`say`) is experimental and untrained. The training sentences and most test sentences were written and labelled by one chat model, so both lean towards what that model finds clear.
+
+**Train and test.** One run takes about 20 minutes and 6 GB of GPU memory; the training sentences are generated once by a local chat server (see the script).
+
+```bash
+uv sync --group llm
+scripts/npc_train.sh 1            # -> ckpt/npc-m1-s1.pt
+scripts/npc_accept.sh m1-s1       # every check above, about 7 minutes
+python3 scripts/npc_table.py m1-s1
+```
 
 ## Quick Start
 
