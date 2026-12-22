@@ -335,3 +335,23 @@ def test_hearsay_names_the_right_person_and_weighs_less_than_a_deed(monkeypatch)
         assert V.attitude(["~cheat"]) == "cheat" and V.attitude(["~violent"]) == "violent"  # all you know
         assert V.attitude(["kind", "~cheat"]) == "kind"  # your own experience beats a rumour
         assert V.attitude(["~violent", "kind"]) == "kind"
+
+
+def test_a_witnessed_deed_is_recorded_for_the_doer_only_and_weighs_between_rumour_and_deed(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    monkeypatch.setattr(V, "WITNESS_TEXTS", {"train": {"violent": [" Sam hits Mara.", " Mara is hit by Sam."]}})
+    monkeypatch.setattr(V, "WITNESS", 1.0)
+    rng = random.Random(0)
+    assert V.seen(rng, "train", "Mara", "violent", "Sam", other_first=True).text == " Sam is hit by Mara."
+    assert V.seen(rng, "train", "Leo", "violent", "Ann", other_first=False).text == " Leo hits Ann."
+    acts = {}
+    st = V.deed(rng, "train", "Leo", "violent", acts, (0.0, 0.0, 0.0), ["Leo", "Ann"])
+    assert acts == {"Leo": ["^violent"]} and st.name == "Leo" and "Ann" in st.text
+    for name, v in zip(("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN"), (0.5, 2.0, 0.5)):
+        monkeypatch.setattr(V, name, v)
+    assert V.attitude(["^kind"]) == "kind" and V.attitude(["^violent"]) == "violent"
+    assert V.attitude(["kind", "~cheat"]) == "kind" and V.attitude(["kind", "^cheat"]) == "cheat"  # wary once seen
+    assert V.attitude(["violent", "^kind"]) == "violent"

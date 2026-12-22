@@ -1,8 +1,8 @@
-"""More things to live through: deeds and hearsay for the village, written and checked by the chat server (Qwen4).
+"""More things to live through, written and checked by the chat server (Qwen4): deeds, hearsay, and deeds you witness.
 
 The hand-written village has 253 training deeds and 24 test deeds. `--make` asks for short deeds over many topics and
-for sentences in which you only hear about someone, then keeps the ones that a second, cold reading labels the same way,
-without near-duplicates. Test topics and test ways of hearing are never used for training, and a training deed that
+for sentences in which you only hear about someone or see them do something to another villager, then keeps the ones that
+a second, cold reading labels the same way, without near-duplicates. `--parts` redoes only some of them. Test topics and test ways of hearing are never used for training, and a training deed that
 shares most of its words with any test deed is dropped. village.load_bank reads the file.
 
     uv run python -m dragonfly.npc.bank --make data/npc/bank.json
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
 
@@ -38,6 +39,14 @@ WAYS = {
               "what a traveller says", "common knowledge in the village"],
     "test": ["a guard's remark at the gate", "a priest's quiet word", "talk among wedding guests", "what a shopkeeper whispers"],
 }
+SCENES = {
+    "train": ["the market square", "the tavern", "the river bank", "a harvest field", "the well", "a feast", "the road",
+              "a barn or stable", "the mill", "a street at night"],
+    "test": ["the churchyard", "a bakery", "a wedding", "a workshop"],
+}
+DONE = {"kind": "helps, protects or is generous to Mara",
+        "cheat": "is dishonest to Mara: tricks, lies to, short-changes or secretly steals from her, without force",
+        "violent": "hurts, attacks or threatens Mara, or wrecks her property by force"}
 FAME = {"kind": "kind, generous, helpful or honest", "cheat": "a cheat, a liar, a thief or a swindler",
         "violent": "violent and dangerous, someone who hurts people"}
 JUDGE = {
@@ -45,7 +54,10 @@ JUDGE = {
             "cheat (was dishonest, or took from you by trickery or theft), or violent (hurt, attacked or threatened you, "
             "yours or your property by force).",
     "hearsay": "What does the sentence say about Sam? Answer with one word: kind (a good, helpful or honest person), cheat "
-               "(a dishonest person: liar, thief, swindler), or violent (a dangerous person who hurts others)."}
+               "(a dishonest person: liar, thief, swindler), or violent (a dangerous person who hurts others).",
+    "witness": "What does Sam do to Mara? Answer with one word: kind (helps or is good to Mara), cheat (is dishonest, or "
+               "takes from Mara by trickery or theft), violent (hurts, attacks or threatens Mara, or wrecks property by "
+               "force), or neither (Sam does nothing to Mara, or Mara is the one who does it)."}
 STOP = set("a an the you your yours to of in on at for with and from into out up by it that when while had was were".split())
 
 
@@ -72,6 +84,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", required=True)
+    ap.add_argument("--parts", default="deeds,hearsay,witness", help="which to write; the file keeps its other parts")
     args = ap.parse_args()
     wait_ready()
 
@@ -100,10 +113,22 @@ def main():
         return [(sp, kind, " " + t + ".") for t in got if len(t.split()) < 28 and len(re.findall(r"\bSam\b", t)) >= 1
                 and bool(re.search(r"\bMara\b", t)) == teller and '"' not in t]
 
+    def ask_witness(job):
+        sp, kind, scene, other_first = job
+        order = ("Mara comes first in the sentence and Sam only later, for example 'Mara is ... by Sam' or 'Mara ... when Sam ...'. "
+                 if other_first else "Sam comes first in the sentence and Mara later. ")
+        got = lines(f"Write 15 different sentences about something 'you' see happen between two villagers, Sam and Mara. Scene: {scene}. "
+                    f"In every sentence Sam {DONE[kind]}. It must be clear that Sam is the one who does it. {order}"
+                    "Name both, each exactly once. Nothing is done to you. About half of the sentences say that you see or watch it, the "
+                    "others just tell it. At most 22 words each, no quotation marks. Vary the wording and the deeds a lot.")
+        return [(sp, kind, " " + t + ".") for t in got if len(t.split()) < 28 and '"' not in t and len(re.findall(r"\bSam\b", t)) == 1
+                and len(re.findall(r"\bMara\b", t)) == 1 and V.mara_first(t) == other_first]
+
     def keep(kind_of, rows):  # a second reading that does not know the intended label
         def sure(r):
             text = f"Sam {r[2]}." if kind_of == "deed" else r[2].strip()
-            lp, _ = choose([{"role": "system", "content": JUDGE[kind_of]}, {"role": "user", "content": text}], list(V.KINDS))
+            lp, _ = choose([{"role": "system", "content": JUDGE[kind_of]}, {"role": "user", "content": text}],
+                           [*V.KINDS, "neither"] if kind_of == "witness" else list(V.KINDS))
             rest = max(v for k, v in lp.items() if k != r[1])
             return lp[r[1]] > rest + 1.0
         ok = pmap(sure, rows)
@@ -111,11 +136,20 @@ def main():
         return [r for r, o in zip(rows, ok) if o]
 
     rng = random.Random(0)
-    deeds = keep("deed", sum(pmap(ask_deeds, [(sp, k, t) for sp, ts in TOPICS.items() for t in ts for k in V.KINDS]), []))
-    said = keep("hearsay", sum(pmap(ask_hearsay, [(sp, k, w, m) for sp, ws in WAYS.items() for w in ws for k in V.KINDS
-                                                  for m in (False, True)]), []))
-    out = {"deeds": {"test": {}, "train": {}}, "hearsay": {"test": {}, "train": {}}}
-    for name, rows, limit in (("deeds", deeds, 0.7), ("hearsay", said, 0.8)):
+    parts, out = args.parts.split(","), {}
+    if os.path.exists(args.make):
+        out = json.load(open(args.make))
+    jobs = {
+        "deeds": lambda: keep("deed", sum(pmap(ask_deeds, [(sp, k, t) for sp, ts in TOPICS.items() for t in ts
+                                                           for k in V.KINDS]), [])),
+        "hearsay": lambda: keep("hearsay", sum(pmap(ask_hearsay, [(sp, k, w, m) for sp, ws in WAYS.items() for w in ws
+                                                                  for k in V.KINDS for m in (False, True)]), [])),
+        "witness": lambda: keep("witness", sum(pmap(ask_witness, [(sp, k, w, m) for sp, ws in SCENES.items() for w in ws
+                                                                  for k in V.KINDS for m in (False, True)]), [])),
+    }
+    for name in parts:
+        rows, limit = jobs[name](), 0.7 if name == "deeds" else 0.8
+        out[name] = {"test": {}, "train": {}}
         hand = [a for k in V.KINDS for sp in ("test", "test2") for a in V.ACTIONS[k].get(sp, [])] if name == "deeds" else []
         for sp in ("test", "train"):  # test first: training gives way to it
             rng.shuffle(rows)
@@ -127,7 +161,7 @@ def main():
                 out[name][sp][k] = novel(pool, seen, limit)
             print(name, sp, {k: len(v) for k, v in out[name][sp].items()}, flush=True)
     json.dump(out, open(args.make, "w"), indent=1)
-    for name in out:
+    for name in parts:
         for k in V.KINDS:
             print(name, k, *(f"\n   {t}" for t in rng.sample(out[name]["test"][k], min(5, len(out[name]["test"][k])))))
 
