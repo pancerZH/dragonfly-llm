@@ -1,6 +1,8 @@
 """The exact statements of docs/math-model.md, checked against the code. If one fails, the document is out of date.
 (Statements about the learned gates are checked at the git tag npc-learned-store.)"""
 
+import random
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -8,7 +10,8 @@ import torch.nn.functional as F
 pytest.importorskip("transformers")
 
 from dragonfly.npc.model import NormedStateMatrix  # noqa: E402
-from dragonfly.npc.store import ExactWriteHead  # noqa: E402
+from dragonfly.npc import village as V  # noqa: E402
+from dragonfly.npc.store import ExactWriteHead, record_type  # noqa: E402
 
 D, C, K, T = 32, 40, 8, 7
 
@@ -95,6 +98,27 @@ def test_later_words_can_change_whose_name_is_written_to():
     w.point_k.weight.zero_()  # without the pointer the order of two earlier words is settled before the ending
     who = w.read(h, mask, last)[0]
     assert (who[:, 1] > who[:, 3]).float().mean().item() in (0.0, 1.0)
+
+
+@torch.no_grad()
+def test_the_six_numbers_decide_like_the_stance_rule_after_any_history(monkeypatch):
+    """3.7: the rule's sums are weight * (own + 0.7 * second-hand). Histories within rounding of a tie are left out."""
+    for name, v in (("LABEL_DECAY", 0.5), ("VIOLENT_WEIGHT", 2.0), ("MIXED_MARGIN", 0.5)):
+        monkeypatch.setattr(V, name, v)
+    rng, w, compared = random.Random(0), ExactWriteHead(D, K), 0
+    for _ in range(2000):
+        acts, r = [rng.choice(["", "~", "^"]) + rng.choice(V.KINDS) for _ in range(rng.randint(1, 8))], torch.zeros(1, K)
+        for a in acts:
+            source, kind = (torch.tensor([x]) for x in record_type(a))
+            add, forget = w.change(source, kind, torch.zeros(1, K - 6))
+            r = r - forget * r + add
+        k, c, v = (torch.tensor([1.0, 1.0, 2.0]) * (r[0, :3] + 0.7 * r[0, 3:6])).tolist()
+        if min(abs(k - 1.5 * c), abs(k - 1.5 * v), abs(v - 1.5 * k), abs(v - c), abs(v - k)) < 1e-4:
+            continue
+        stance = "violent" if v >= max(k, c) and v >= 1.5 * k else "kind" if k > max(c, v) and k >= 1.5 * max(c, v) else "cheat"
+        assert stance == V.attitude(acts), acts
+        compared += 1
+    assert compared > 1000
 
 
 def test_the_stances_are_not_all_convex_regions():

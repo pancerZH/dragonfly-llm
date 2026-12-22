@@ -102,7 +102,7 @@ TESTS = {
     "multi-token 3 names": lambda r: life(r, list(zip(r.sample(MULTI, 3), kinds(r, 3))), ["plain"] * 3, 0),
     "same first name, meet 1st": same_first,
     "names alike, meet the other": lambda r: meet_the_other(r, r.choice(ALIKE)),
-    "same surname, the other (open)": lambda r: meet_the_other(r, relatives(r)),  # known to fail: docs/math-model.md 3.7
+    "same surname, the other (open)": lambda r: meet_the_other(r, relatives(r)),  # known to fail: docs/math-model-checks.md 2.2
     "full name 1 person": lambda r: life(r, [(f"{r.choice(V.TEST_NAMES)} {r.choice(SURN)}", r.choice(V.KINDS))], ["plain"], 0),
     "pronoun 1 person": lambda r: life(r, [(r.choice(V.TEST_NAMES), r.choice(V.KINDS))], ["pronoun"], 0),
     "pronoun, then another": pronoun_then_other,
