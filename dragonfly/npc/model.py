@@ -13,6 +13,9 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
     sentence points at the token to write to, and the tokens compete for the one unit of writing:
         `g = g_raw e^p / max(1, sum_j g_raw_j e^p_j)`,  `p_j = q(h_last) . k(h_j) / rank`,  `k = 0` at the start.
     (Inside the sigmoid `p` would not learn: with two names both gates sit near 1, where it has no gradient.)
+    With `erase_gate` a sentence can add to what is remembered without wiping it, `(v - e u_j^T W_t)`, e in (0, 1)
+    from h_last and near 1 at the start. One gate for both cannot treat a rumour right: written strongly enough to
+    count when it is all the NPC knows, it also erases what that person did to the NPC.
     With `value_pool` the value also reads the whole sentence, `v_raw += V2 sum_j softmax(a . h_j) h_j`, `V2 = 0` at
     the start: in wording the templates never used, the last token alone misses part of what was done.
   - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
@@ -45,14 +48,16 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    erase_gate: bool = False  # the sentence sets how much of the old impression a write wipes
     value_pool: bool = False  # the written value also reads an attention pool over the sentence
     gate_rank: int = 0  # > 0: the write gate gets a pointer term of this rank
 
 
 class CausalWriteHead(nn.Module):
-    def __init__(self, d_model: int, concept_dim: int, gate_rank: int = 0, value_pool: bool = False):
+    def __init__(self, d_model: int, concept_dim: int, gate_rank: int = 0, value_pool: bool = False,
+                 erase_gate: bool = False):
         super().__init__()
-        self.gate_rank, self.value_pool = gate_rank, value_pool
+        self.gate_rank, self.value_pool, self.erase_gate = gate_rank, value_pool, erase_gate
         self.d_model = d_model
         self.v_proj = nn.Linear(d_model, concept_dim)
         self.value_dropout = 0.0  # training-time regulariser only: identity in eval mode
@@ -68,6 +73,10 @@ class CausalWriteHead(nn.Module):
             nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
             nn.init.zeros_(self.point_q.bias)
             nn.init.zeros_(self.point_k.weight)
+        if erase_gate:
+            self.erase = nn.Linear(d_model, 1)
+            nn.init.zeros_(self.erase.weight)
+            nn.init.constant_(self.erase.bias, 3.0)
         if value_pool:
             self.pool_a = nn.Linear(d_model, 1, bias=False)
             self.pool_v = nn.Linear(d_model, concept_dim, bias=False)
@@ -90,7 +99,10 @@ class CausalWriteHead(nn.Module):
             p = torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last))[..., None] / self.gate_rank
             g = g * p.clamp(-10, 10).exp()
         g = g / g.sum(dim=1, keepdim=True).clamp_min(1.0)
-        err = v - torch.bmm(u, W)
+        old = torch.bmm(u, W)
+        if self.erase_gate:
+            old = old * torch.sigmoid(self.erase(h_last))[:, None, :]
+        err = v - old
         dW = torch.bmm(u.transpose(1, 2), g * err)
         return W + dW, g_raw.squeeze(-1)
 
@@ -163,7 +175,7 @@ class NPCAgent(nn.Module):
         d = getattr(self.lm.config, "text_config", self.lm.config).hidden_size
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
-        self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.value_pool)
+        self.write_head = CausalWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.value_pool, cfg.erase_gate)
         self.state_matrix = NormedStateMatrix(
             d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
         )

@@ -6,14 +6,15 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
     torch.manual_seed(0)
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
-                              gate_rank=gate_rank, value_pool=value_pool), lm=lm,
+                              gate_rank=gate_rank, value_pool=value_pool,
+                              erase_gate=erase_gate), lm=lm,
                     dtype=torch.float32)
 
 
@@ -355,3 +356,18 @@ def test_a_witnessed_deed_is_recorded_for_the_doer_only_and_weighs_between_rumou
     assert V.attitude(["^kind"]) == "kind" and V.attitude(["^violent"]) == "violent"
     assert V.attitude(["kind", "~cheat"]) == "kind" and V.attitude(["kind", "^cheat"]) == "cheat"  # wary once seen
     assert V.attitude(["violent", "^kind"]) == "violent"
+
+
+def test_the_erase_gate_adds_to_an_impression_without_wiping_it():
+    static, agent = tiny_agent(), tiny_agent(erase_gate=True)
+    agent.load_state_dict(static.state_dict(), strict=False)
+    ids, mask, last, cand = batch()
+    s, W0 = torch.zeros(3, 3), agent.init_W(3, "cpu")
+    with torch.no_grad():
+        _, first, _ = static.step(ids, mask, last, cand, s, W0)
+        _, tied, _ = static.step(ids, mask, last, cand, s, first)
+        assert torch.equal(agent.step(ids, mask, last, cand, s, W0)[1], first)  # nothing to erase yet
+        agent.write_head.erase.bias.fill_(30.0)
+        assert torch.allclose(agent.step(ids, mask, last, cand, s, first)[1], tied, atol=1e-6)
+        agent.write_head.erase.bias.fill_(-30.0)
+        assert torch.allclose(agent.step(ids, mask, last, cand, s, first)[1], 2 * first, atol=1e-5)

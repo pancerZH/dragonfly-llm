@@ -128,11 +128,18 @@ def witnessed(r, other_first, ask):
     return [V.seen(r, SP, n, k, m, other_first=other_first), V.distract(r, SP), who]
 
 
+def seen_against(r):  # what you see counts for more than a rumour: someone who helped you, seen cheating, makes you wary
+    (n, m), (k, then, now) = r.sample(V.TEST_NAMES, 2), r.choice((("kind", "cheat", "cheat"), ("violent", "kind", "violent"),
+                                                                ("cheat", "kind", "cheat")))
+    return [V.ev(r, SP, n, k), V.seen(r, SP, n, then, m), V.distract(r, SP), V.meet(r, SP, n, now, rs(r))]
+
+
 WITNESS_TESTS = {
     "seen (n hits m), meet doer": lambda r: witnessed(r, False, "doer"),
     "seen (m is hit by n), doer": lambda r: witnessed(r, True, "doer"),
     "seen (n hits m), meet other": lambda r: witnessed(r, False, "other"),  # a stranger, calm: greet
     "seen (m is hit by n), other": lambda r: witnessed(r, True, "other"),
+    "deed, then seen against": seen_against,
 }
 
 
