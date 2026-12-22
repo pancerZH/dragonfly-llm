@@ -39,6 +39,7 @@ With `W = 0` and `s = s_0` the output is bit-identical to the plain LM.
 
 from __future__ import annotations
 
+import copy
 import sys
 from dataclasses import asdict, dataclass
 
@@ -255,6 +256,7 @@ class NPCAgent(nn.Module):
             n = int(V**0.5) + 1
             signs = torch.randint(0, 2, (2, n, cfg.code_dim or d), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
             self.register_buffer("key_signs", signs, persistent=False)
+        self._front: list = []
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
         if cfg.style_layer >= 0:
@@ -326,6 +328,9 @@ class NPCAgent(nn.Module):
         if ctx is None:
             return output
         h = output[0] if isinstance(output, tuple) else output
+        if "keep_state" in ctx:
+            ctx["keep_state"] = h
+            return output
         u = ctx.get("u")
         if self.contextual:  # key, write and read here, from the hidden state in context
             u = F.normalize(self.key_proj(F.rms_norm(h.float(), (self.d_model,))), dim=-1, eps=1e-6)
@@ -352,6 +357,23 @@ class NPCAgent(nn.Module):
         h = output[0] if isinstance(output, tuple) else output
         h = h + (ctx["uW"] @ self.v_style * self.read_scale).to(h.dtype)
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
+
+    @torch.no_grad()
+    def sentence_states(self, ids, mask):
+        """The split layer's states of sentences read without memory or drives: all that a blind write needs. Runs only
+        the layers up to there."""
+        if not self._front:
+            front = copy.copy(self.body)
+            front._modules = dict(front._modules)
+            front._modules["layers"] = nn.ModuleList(self.body.layers[: self.cfg.split_layer + 1])
+            self._front.append(front)  # a view of the base's first layers, kept off the module tree
+        x0, extra = self.embed(ids)
+        self._ctx = {"keep_state": None}
+        try:
+            self._front[0](inputs_embeds=x0, attention_mask=mask, use_cache=False, **extra)
+        finally:
+            ctx, self._ctx = self._ctx, None
+        return ctx["keep_state"]
 
     def step(self, ids, mask, last_idx, cand_ids, state, W, write: bool = True, return_hidden: bool = False,
              read_keep=None, prefix=None, record=None):

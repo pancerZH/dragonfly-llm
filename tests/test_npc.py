@@ -629,3 +629,43 @@ def test_a_sentence_is_written_only_when_it_is_clearly_more_than_small_talk():
             head.kind.weight.zero_()
             head.kind.bias.copy_(torch.tensor([0.0, lead, 0.0, 0.0]))  # "cheat" leads "nothing" by this much
             assert (head.write(h, u, mask, last, W0)[0].abs().sum() > 0).item() == written
+
+
+def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_memories(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+    from dragonfly.npc.train import Encoder, run_lives, run_lives_exact
+
+    class Tok(CharTok):
+        def __call__(self, text, add_special_tokens=True, return_tensors=None, padding=False, return_offsets_mapping=False):
+            rows = [[1 + ord(c) % 60 for c in t] for t in ([text] if isinstance(text, str) else text)]
+            if return_tensors:
+                n = max(map(len, rows))
+                return {"input_ids": torch.tensor([r + [0] * (n - len(r)) for r in rows]),
+                        "attention_mask": torch.tensor([[1] * len(r) + [0] * (n - len(r)) for r in rows])}
+            one = {"input_ids": rows[0] if isinstance(text, str) else rows}
+            return one | ({"offset_mapping": [(i, i + 1) for i in range(len(text))]} if return_offsets_mapping else {})
+
+    monkeypatch.setattr(V, "KIN_DEEDS", 0.2)
+    rng = random.Random(3)
+    lives = [V.sample_life(rng, 6) for _ in range(4)]
+    enc, got = Encoder(Tok(), "cpu", V.CANDS), []
+    for fast in (False, True):
+        agent = tiny_agent(exact_store=True, key_code=True, write_blind=True, concept_dim=8, code_dim=64, read_hidden=16)
+        with torch.no_grad():
+            agent.v_concept.mul_(20)
+            agent.write_head.gate_tok.weight.normal_(std=0.3, generator=torch.Generator().manual_seed(1))
+        W0 = torch.randn(4, 64, 8, generator=torch.Generator().manual_seed(2)) * 0.1
+        out, W, *_ = (run_lives_exact(agent, enc, lives, W0) if fast else run_lives(agent, enc, lives, W=W0, grad=True, route=True))
+        ce, n = 0.0, 0
+        for logits, b, *_ in out:
+            lab = b["label"] >= 0
+            ce, n = ce + torch.nn.functional.cross_entropy(logits[lab], b["label"][lab], reduction="sum"), n + int(lab.sum())
+        ce.backward()
+        got.append((n, ce.detach(), W.detach(), {k: p.grad for k, p in agent.named_parameters() if p.grad is not None and p.grad.abs().sum() > 0}))
+    (n0, ce0, Wa, ga), (n1, ce1, Wb, gb) = got
+    assert n0 == n1 > 5 and torch.allclose(ce0, ce1, rtol=1e-4) and torch.allclose(Wa, Wb, atol=1e-5)
+    assert ga.keys() == gb.keys() and {"v_concept", "write_head.gate_tok.weight", "state_matrix.L"} <= ga.keys()
+    for k in ga:
+        assert torch.allclose(ga[k], gb[k], rtol=1e-2, atol=1e-4), k

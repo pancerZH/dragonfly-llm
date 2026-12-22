@@ -94,7 +94,13 @@ class ExactWriteHead(nn.Module):
         else:
             s, k = record.unbind(-1)
         add, forget = self.change(s, k, free)
-        g = (who - who.amax(1, keepdim=True)).exp() * mask * (k < NOTHING)[:, None]
-        old = torch.bmm(u, W)
-        dW = torch.bmm(u.transpose(1, 2), g[..., None] * (add[:, None] - forget[:, None] * old))
-        return W + dW, g, (who, source, kind)
+        g = self.shares(who, mask, k)
+        return W + self.delta(u, g, add, forget, W), g, (who, source, kind)
+
+    @staticmethod
+    def shares(who, mask, kind):
+        return (who - who.amax(1, keepdim=True)).exp() * mask * (kind < NOTHING)[:, None]
+
+    @staticmethod
+    def delta(u, g, add, forget, W):
+        return torch.bmm(u.transpose(1, 2), g[..., None] * (add[:, None] - forget[:, None] * torch.bmm(u, W)))

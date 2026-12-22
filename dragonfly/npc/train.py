@@ -23,6 +23,13 @@ QUIET = ("neutral", "distract")
 LIVED = ("event", *QUIET)  # the other steps are decisions
 
 
+def by_length(items, length, parts):
+    """The items in `parts` groups of like length: less padding."""
+    items = sorted(items, key=length)
+    n = -(-len(items) // parts)
+    return [items[i:i + n] for i in range(0, len(items), n)]
+
+
 class Encoder:
     def __init__(self, tok, device, cands):
         self.tok, self.device = tok, device
@@ -148,6 +155,51 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_re
     return out, W
 
 
+def run_lives_exact(agent, enc, lives, W, kl_share=0.0, parts=2):
+    """run_lives for training the exact store, the same numbers for about a quarter of the work. A lived sentence is
+    written without reading memory, so all of them are read at once, by the first layers only and without gradients
+    through the base; the formula then gives every NPC's memory at every step, and all decisions are made at once.
+    Decisions without a right answer are left out, and `kl_share` of the others are held to the base's language.
+    Returns out as run_lives does (one entry per group of decisions), the memories, and the mean type_loss."""
+    T, head = len(lives[0].steps), agent.write_head
+    at = [(i, t, life.steps[t]) for i, life in enumerate(lives) for t in range(T)]
+    lived = [x for x in at if x[2].kind in LIVED]
+    asked = [x for x in at if x[2].kind not in LIVED and x[2].label >= 0]
+    length = lambda x: len(x[2].text)  # noqa: E731
+    changes, read, n = [[] for _ in range(T)], 0.0, 0
+    for group in by_length(lived, length, parts):
+        b = enc.batch([s for *_, s in group])
+        who, source, kind, free = head.read(agent.sentence_states(b["ids"], b["mask"]), b["mask"].float(), b["last_idx"])
+        read = read + type_loss((who, source, kind), b, enc.doer_mask([s for *_, s in group], b["ids"].size(1))) * len(group)
+        n += len(group)
+        add, forget = head.change(*b["record"].unbind(-1), free)
+        g = head.shares(who, b["mask"].float(), b["record"][:, 1])
+        u = agent.static_key(b["ids"], None)
+        for t in range(T):
+            js = [j for j, (_, tt, s) in enumerate(group) if tt == t and s.record]
+            if js:
+                rows, j = (torch.tensor(x, device=enc.device) for x in ([group[j][0] for j in js], js))
+                changes[t].append((rows, u[j], g[j], add[j], forget[j]))
+    seen = []  # the memories before each step
+    for t in range(T):
+        seen.append(W)
+        for rows, *change in changes[t]:
+            W = W.index_add(0, rows, head.delta(*change, W[rows]))
+    out = []
+    for group in by_length(asked, length, parts):
+        b = enc.batch([s for *_, s in group])
+        Wd = torch.stack([seen[t][i] for i, t, _ in group])
+        logits, _, _, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wd, write=False,
+                                     return_hidden=True)
+        kl = None
+        if kl_share > 0:
+            pick = torch.randperm(len(group), device=enc.device)[: max(1, round(kl_share * len(group)))]
+            kl = lm_kl(agent, {k: v[pick] for k, v in b.items() if torch.is_tensor(v)}, h[pick], Wd[pick])
+        none = torch.zeros(len(group), device=enc.device)
+        out.append((logits.masked_fill(~b["cand_mask"], -1e9), b, none, none, kl))
+    return out, W, read / max(1, n)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3-0.6B-Base")
@@ -165,6 +217,7 @@ def main():
     ap.add_argument("--quiet_dw_cost", type=float, default=0.3)
     ap.add_argument("--value_dropout", type=float, default=0.0, help="dropout on the sentence state before v_proj (training only)")
     ap.add_argument("--lm_kl", type=float, default=0.0, help="weight of the language-preservation KL")
+    ap.add_argument("--kl_share", type=float, default=0.33, help="--exact_store: share of the decisions that get the KL")
     ap.add_argument("--lm_kl_delay", type=int, default=0, help="step the KL starts ramping in (over write_cost_ramp)")
     ap.add_argument("--lm_kl_ref", default="plain", choices=("plain", "memory"),
                     help="KL against the plain LM, or against the NPC with the same memory at s0 (drives only)")
@@ -314,8 +367,12 @@ def main():
             elif longs:
                 lives += [L.window(rng, args.k_steps) for L in longs]
             W0 = torch.cat([agent.init_W(n_short, dev), W_long]) if n_long else None
-            out, W_end = run_lives(agent, enc, lives, W=W0, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref,
-                                   route=args.route > 0)
+            if args.exact_store:
+                out, W_end, read = run_lives_exact(agent, enc, lives, agent.init_W(len(lives), dev) if W0 is None else W0,
+                                                   kl_share=args.kl_share if w_kl > 0 else 0.0)
+            else:
+                out, W_end = run_lives(agent, enc, lives, W=W0, grad=True, kl=w_kl > 0, kl_ref=args.lm_kl_ref,
+                                       route=args.route > 0)
             if n_long:
                 W_long = W_end[-n_long:].detach().clone()
                 for j, L in enumerate(longs):
@@ -347,7 +404,8 @@ def main():
             ce = ce_sum / max(1, n_lab)
             w_wc = metabolic_write_weight(it, args.write_cost, args.write_cost_delay, args.write_cost_ramp)
             w_q = metabolic_write_weight(it, args.quiet_dw_cost, args.write_cost_delay, args.write_cost_ramp)
-            rt = sum(b["route"] for _, b, *_ in out) / len(out) if args.route > 0 else torch.zeros(())
+            rt = (read.sum() if args.exact_store else
+                  sum(b["route"] for _, b, *_ in out) / len(out) if args.route > 0 else torch.zeros(()))
             loss = ce + args.route * rt + w_wc * wc / len(out) + w_q * qc / max(1, n_q) + w_kl * klv + w_d * dist
             (loss / args.accum).backward()
         for ps in ([rest, gate] if args.exact_store else [[p for _, p in named]]):  # reading sentences is its own task
@@ -358,8 +416,8 @@ def main():
                    "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
                    "g_sum": round(float(wc / len(out)), 3), "quiet_dw": round(float(qc / max(1, n_q)), 4), "kl": round(float(klv), 4), "distill": round(float(dist), 4), "route": round(float(rt), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
-            if args.exact_store and args.route > 0:  # per lived sentence: whose name, what source, what kind
-                row["read"] = [round(float(x), 3) for x in sum(b["read"].detach() for _, b, *_ in out) / len(out)]
+            if args.exact_store:  # per lived sentence: whose name, what source, what kind
+                row["read"] = [round(float(x), 3) for x in read.detach()]
             log.append(row)
             print(json.dumps(row), flush=True)
         if args.save_every and it and it % args.save_every == 0:
