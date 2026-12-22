@@ -150,8 +150,8 @@ def main():
                     help="shares of village NAME_FORMS,SHARED_FIRST,PRONOUN_DEEDS,KIN_DEEDS,TRADE_DEEDS: people with a "
                          "full or long name, casts with a shared first name, deeds told with a pronoun, a relative's "
                          "deeds, deeds told by trade with two people introduced (missing ones are 0)")
-    ap.add_argument("--bank", default="", help="FILE,HEARSAY: more training deeds and hearsay (bank.py), and the share "
-                                             "of events that are hearsay")
+    ap.add_argument("--bank", default="", help="FILE,HEARSAY[,WITNESS]: more training deeds, hearsay and witnessed "
+                                             "deeds (bank.py), and the shares of the events that are such")
     ap.add_argument("--reworded", default="", help="FILE,SHARE: tell that share of the plain deeds in the words of a "
                                                  "paraphrase.py --make --split train file")
     ap.add_argument("--train_only", default="", help="comma-separated parameter-name prefixes to train; the rest stay frozen")
@@ -169,9 +169,9 @@ def main():
     (world.NAME_FORMS, world.SHARED_FIRST, world.PRONOUN_DEEDS, world.KIN_DEEDS,
      world.TRADE_DEEDS) = shares + [0.0] * (5 - len(shares))
     if args.bank:
-        path, share = args.bank.rsplit(",", 1)
+        path, *shares = args.bank.split(",")
         world.load_bank(path)
-        world.HEARSAY = float(share)
+        world.HEARSAY, world.WITNESS = ([float(x) for x in shares] + [0.0])[:2]
     if args.reworded:
         path, share = args.reworded.rsplit(",", 1)
         world.load_reworded(path, float(share))

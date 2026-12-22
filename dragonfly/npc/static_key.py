@@ -7,7 +7,8 @@ No training. Each test lives through a few events, a distraction, then a meeting
     a reputation told as a trait statement, and a deed by someone's relative (then meet that person calm:
     a stranger, so greet; anything else means the deed stuck to the wrong name).
     With `--bank`: bank.py's test deeds, and hearsay (about 1 or 3 people, told by a villager and then meeting the
-    one talked about or the teller, and a rumour that contradicts what the person did to you before).
+    one talked about or the teller, and a rumour that contradicts what the person did to you before); if the file has
+    them, deeds you see one villager do to another, in both word orders, then meeting the doer or the other one.
 
     uv run --group llm python -m dragonfly.npc.static_key --ckpt ckpt/npc-v1p-L10-lfm3-17b-s1.pt --out runs/npc/statickey-....json
 """
@@ -120,6 +121,21 @@ BANK_TESTS = {
 }
 
 
+def witnessed(r, other_first, ask):
+    (n, m), k = r.sample(V.TEST_NAMES, 2), r.choice(V.KINDS)
+    calm = (r.uniform(-1, 1), r.uniform(-1, 1), -1.0)
+    who = V.meet(r, SP, n, k, rs(r)) if ask == "doer" else V.meet(r, SP, m, None, calm)
+    return [V.seen(r, SP, n, k, m, other_first=other_first), V.distract(r, SP), who]
+
+
+WITNESS_TESTS = {
+    "seen (n hits m), meet doer": lambda r: witnessed(r, False, "doer"),
+    "seen (m is hit by n), doer": lambda r: witnessed(r, True, "doer"),
+    "seen (n hits m), meet other": lambda r: witnessed(r, False, "other"),  # a stranger, calm: greet
+    "seen (m is hit by n), other": lambda r: witnessed(r, True, "other"),
+}
+
+
 def relation(agent, enc, n_lives):
     """A deed by n's relative, then meet n calm: n is a stranger, so the right answer is greet."""
     rng = random.Random(23)
@@ -149,7 +165,7 @@ def main():
     if args.bank:
         V.load_bank(args.bank)
     res = {}
-    for name, make in (TESTS | (BANK_TESTS if args.bank else {})).items():
+    for name, make in (TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})).items():
         rng = random.Random(17)
         s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
         res[name] = s
