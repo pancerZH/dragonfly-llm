@@ -27,22 +27,21 @@ def sentence(B=5, seed=1):
 
 @torch.no_grad()
 def test_a_write_is_affine_in_the_memory_and_never_expands_it():
-    w = head(gate_rank=8, value_pool=True, erase_gate=1)
+    w = head(gate_rank=8, value_pool=True, erase_gate=K)
     h, u, mask, last = sentence()
     W = torch.randn(5, D, K)
     new, _, g = w.write(h, u, mask, last, W, share=True)
     written = w.write(h, u, mask, last, torch.zeros_like(W))[0]  # a v^T: what an empty memory gets
-    e = torch.sigmoid(w.erase(F.rms_norm(h, (D,))[:, -1]))
+    e = torch.sigmoid(w.erase(F.rms_norm(h, (D,))[:, -1]))  # one number per memory dimension
     A = torch.einsum("bt,bti,btj->bij", g, u, u)
-    keep = torch.eye(D) - e[:, None] * A
-    assert torch.allclose(new, keep @ W + written, atol=1e-5)
-    assert torch.linalg.matrix_norm(keep, 2).max() <= 1 + 1e-5
+    assert torch.allclose(new, W - e[:, None] * (A @ W) + written, atol=1e-5)
+    assert ((new - written).norm(dim=1) <= W.norm(dim=1) + 1e-5).all()
     assert (g.sum(1) <= 1 + 1e-5).all() and torch.linalg.matrix_norm(written).max() < 1
 
 
 @torch.no_grad()
 def test_a_stranger_reads_a_kernel_regression_on_the_people_known():
-    w = head(erase_gate=1)
+    w = head(erase_gate=K)
     h, _, mask, last = sentence(B=1)
     names = F.normalize(torch.randn(5, D) + 0.5, dim=1)
     W = torch.zeros(1, D, K)
@@ -55,7 +54,7 @@ def test_a_stranger_reads_a_kernel_regression_on_the_people_known():
 
 @torch.no_grad()
 def test_repeating_one_sentence_ends_at_value_over_erase():
-    w = head(erase_gate=1)
+    w = head(erase_gate=K)
     h, u, mask, last = sentence(B=1)
     u = u[:, :1].expand(-1, T, -1)  # one person
     v = w.write(h, u, mask, last, torch.zeros(1, D, K), share=True)
@@ -93,7 +92,7 @@ def test_blind_writes_are_affine_in_the_memory_through_the_whole_model():
 
     ids, mask, last, cand = batch()
     for blind in (True, False):
-        agent = tiny_agent(gate_rank=4, erase_gate=1, write_blind=blind)
+        agent = tiny_agent(gate_rank=4, erase_gate=4, write_blind=blind)
         for p in (agent.v_concept, agent.write_head.erase.weight, agent.write_head.point_k.weight):
             torch.nn.init.normal_(p)
         P, Q = torch.randn(2, 3, 32, 4)
