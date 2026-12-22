@@ -1,8 +1,8 @@
 #!/bin/bash
-# npc_train.sh SEED [NAME]: the milestone 1 NPC model from scratch, about an hour. Writes ckpt/npc-NAME.pt.
+# npc_train.sh SEED [NAME]: the milestone 1 NPC model from scratch, about 20 minutes. Writes ckpt/npc-NAME.pt.
 # What a sentence changes in memory is a fixed formula (dragonfly/npc/store.py). Trained are: reading a sentence (whose
 # name, what source, what kind of deed), acting on an impression, and the drives.
-# Needs one card with 16 GB (it uses ~14 GB). The data comes from a local chat server, once:
+# Needs about 6 GB of GPU memory. The data comes from a local chat server, once:
 #   python -m dragonfly.npc.bank --make data/npc/bank.json
 #   python -m dragonfly.npc.paraphrase --bank data/npc/bank.json --split train --n 3500 --make data/npc/reworded-bank-train.json
 set -e
