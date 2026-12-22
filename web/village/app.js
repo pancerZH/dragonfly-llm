@@ -119,13 +119,13 @@ function drawViews() {
 }
 
 const model = () => el("span", { cls: "tag model", textContent: brain.info.standin ? "替身" : "模型" }), rule = () => el("span", { cls: "tag", textContent: "规则" });
-const formula = () => el("span", { cls: "tag", textContent: "公式" });
+const yours = () => el("span", { cls: "tag yours", textContent: "你" }), formula = () => el("span", { cls: "tag", textContent: "公式" });
 const section = (title, tag, ...body) => el("div", { cls: "sec" }, el("div", {}, title, tag), ...body);
 
 function drawCard() {
   const card = $("card"), scroll = card.scrollTop, was = card.dataset.of, of = pair ? pair.join("|") : selected ?? "";
   card.replaceChildren(...(pair ? pairCard(...pair) : selected ? personCard(selected) : [el("div", { cls: "head" }, el("h2", { textContent: "点一个村民" })),
-    el("small", { textContent: "点地图上的人，看他的经历和他对别人的看法。点表里的一格，看这份看法是哪几件事造成的。" })]));
+    el("small", { textContent: "点地图上的人，看这个人的经历和对别人的看法。点表里的一格，看这份看法是哪几件事造成的。" }), tape ? null : tries()].filter(Boolean)));
   card.dataset.of = of;
   card.scrollTop = was === of ? scroll : 0;
 }
@@ -159,7 +159,7 @@ function personCard(id) {
 
 // What you can do to this villager. It happens between two ticks, also while the village is paused.
 function hand(id) {
-  const act = (label, title, work, off = false) => el("button", { textContent: label, title, disabled: off, on: { click: () => { todo.push(work); } } });
+  const act = (label, work, title = "") => el("button", { textContent: label, title, on: { click: () => { todo.push(work); } } });
   const others = ids.filter((o) => o !== id), choose = (key) => {
     const s = el("select", { on: { change: () => { picked[key] = s.value; } } }, ...others.map((o) => el("option", { value: o, textContent: o })));
     s.value = others.includes(picked[key]) ? picked[key] : others[0];
@@ -167,13 +167,24 @@ function hand(id) {
   };
   const about = choose("about"), other = choose("other");
   const box = el("div", { cls: "hand" },
-    el("div", {}, el("b", {}, `你对 ${id}`), act("打个招呼", "看他见到你会怎么做", () => world.guestAsks(id, "meet")),
-      act("做件好事", "", () => world.guestDeed(id, "kind")), act("骗他", "", () => world.guestDeed(id, "cheat")), act("打他", "", () => world.guestDeed(id, "violent"))),
-    el("div", {}, el("b", { title: "这些情境和选项，模型训练时从没见过" }, "求他"), ...Object.entries(ASKS).map(([k, a]) => act(a.button, "模型训练时从没见过这种情境", () => world.guestAsks(id, k)))),
-    el("div", {}, el("b", {}, "告诉他"), about, ...[["是好人", "kind"], ["是骗子", "cheat"], ["会打人", "violent"]].map(([t, k]) => act(t, "", () => world.guestTells(id, about.value, k)))),
-    el("div", {}, el("b", {}, "动他的记忆"), act("全忘掉", "", () => world.forget(id)), act("互换记忆", "", () => world.swap(id, other.value)), "和", other));
+    el("div", {}, el("b", {}, `你对 ${id}`), act("打个招呼", () => world.guestAsks(id, "meet")),
+      act("做件好事", () => world.guestDeed(id, "kind")), act("骗一回", () => world.guestDeed(id, "cheat")), act("动手打人", () => world.guestDeed(id, "violent"))),
+    el("div", {}, el("b", {}, "开口求助"), ...Object.entries(ASKS).map(([k, a]) => act(a.button, () => world.guestAsks(id, k), "模型训练时从没见过这种情境"))),
+    el("div", {}, el("b", {}, "传句话"), about, ...[["是好人", "kind"], ["是骗子", "cheat"], ["会打人", "violent"]].map(([t, k]) => act(t, () => world.guestTells(id, about.value, k)))),
+    el("div", {}, el("b", {}, "改记忆"), act("全忘掉", () => world.forget(id)), act("互换记忆", () => world.swap(id, other.value)), "和", other));
   return box;
 }
+
+// Three small experiments, one click each: [title, what to look for, whom to open afterwards, steps].
+const TRY = [
+  ["打一顿，再去借马", "同一个请求，前后问两次。", ["Anna", GUEST], [() => world.forget("Anna", GUEST), () => world.guestAsks("Anna", "horse"), () => world.guestDeed("Anna", "violent"), () => world.guestAsks("Anna", "horse")]],
+  ["一句谣言", "Clara 忘掉 Bruno 以后，听你说 Bruno 会打人。", ["Clara", "Bruno"], [() => world.forget("Clara", "Bruno"), () => world.guestTells("Clara", "Bruno", "violent")]],
+  ["互换记忆", "你帮了 Elsa，打了 Felix，然后他们互换记忆。", ["Elsa", GUEST], [
+    () => world.forget("Elsa", GUEST), () => world.forget("Felix", GUEST), () => world.guestDeed("Elsa", "kind"), () => world.guestDeed("Felix", "violent"), () => world.swap("Elsa", "Felix"),
+    () => world.guestAsks("Elsa", "meet"), () => world.guestAsks("Felix", "meet")]],
+];
+const tries = () => el("div", { cls: "sec" }, el("div", {}, "试一试"), ...TRY.map(([title, look, of, steps]) => el("div", { cls: "try" },
+  el("button", { textContent: title, on: { click: () => { todo.push(...steps); selectPair(...of); } } }), el("small", { textContent: look }))));
 const picked = {}, todo = []; // choices in the lists; what you asked for and has not happened yet
 
 const livedList = (rows, show) => el("ol", { cls: "list" }, ...(rows.length ? rows.map((l) => {
@@ -194,7 +205,7 @@ function pairCard(v, p) {
   return [
     el("div", { cls: "head" }, el("h2", {}, el("button", { cls: "link", textContent: v, on: { click: () => select(v) } }), " 怎么看 ", p === GUEST ? "你" : el("button", { cls: "link", textContent: p, on: { click: () => select(p) } })),
       stance(r.state), model(), el("div", { cls: "grow" }), p === GUEST ? null : el("button", { textContent: "反过来看", on: { click: () => selectPair(p, v) } }),
-      tape || at !== null ? null : el("button", { textContent: "让他忘掉", title: `${v} 会忘记和 ${shown(p)} 有关的一切`, on: { click: () => todo.push(() => world.forget(v, p)) } })),
+      tape || at !== null ? null : el("button", { textContent: "抹掉这段记忆", title: `${v} 会忘记和 ${shown(p)} 有关的一切`, on: { click: () => todo.push(() => world.forget(v, p)) } })),
     el("table", { cls: "odds" },
       el("thead", {}, el("tr", {}, ...["见面时会", "打招呼", "躲开", "逃跑"].map((x) => el("th", { textContent: x })))),
       el("tbody", {}, ...[["平静", r.calm], ["害怕", r.afraid]].map(([n, a]) => el("tr", {}, el("th", { textContent: n }), ...a.map((x, i) => el("td", { cls: max(a, i), textContent: pct(x) })))))),
@@ -209,7 +220,7 @@ function kept(numbers) {
   const bar = (x, k) => { const i = el("i"); i.style.width = `${Math.min(100, 50 * x)}%`; i.style.background = STANCE[k]; return el("td", { title: x.toFixed(2) }, el("div", { cls: "six" }, i)); };
   const row = (name, a) => el("tr", {}, el("th", { textContent: name }), ...a.map((x, i) => bar(x, ["trust", "wary", "fear"][i])));
   return section("记忆里的全部：6 个数", formula(), el("table", { cls: "odds" }, el("thead", {}, el("tr", {}, ...["", "好事", "骗人", "打人"].map((x) => el("th", { textContent: x })))),
-    el("tbody", {}, row("亲身经历", numbers.slice(0, 3)), row("听来看来", numbers.slice(3)))), el("small", { textContent: "模型读出每句话说的是谁、什么事；数怎么加、怎么淡，是固定的公式；看着这些数怎么对待人，又是模型。" }));
+    el("tbody", {}, row("亲身经历", numbers.slice(0, 3)), row("听说、看见", numbers.slice(3)))), el("small", { textContent: "模型读出每句话说的是谁、什么事；数怎么加、怎么淡，是固定的公式；看着这些数怎么对待人，又是模型。" }));
 }
 
 // -- what just happened: log lines and bubbles -----------------------------------------------------------------------
@@ -227,10 +238,11 @@ function lines(ev) { // [icon, colour, text, by the model?, pair to open]
 }
 
 function logEvent(ev) {
+  const mine = ev.type === "memory" || ev.who[0] === GUEST;
   for (const [name, color, text, byModel, open] of lines(ev)) {
     const i = el("i", { cls: "evi" });
     i.style.backgroundImage = url(name, color);
-    $("log").prepend(el("li", {}, el("time", { cls: "mono", textContent: when(ev.t) }), i, open ? el("button", { textContent: text, on: { click: () => selectPair(...open) } }) : el("span", { textContent: text }), byModel ? model() : rule()));
+    $("log").prepend(el("li", {}, el("time", { cls: "mono", textContent: when(ev.t) }), i, open ? el("button", { textContent: text, on: { click: () => selectPair(...open) } }) : el("span", { textContent: text }), mine ? yours() : byModel ? model() : rule()));
   }
   while ($("log").children.length > 150) $("log").lastChild.remove();
 }
@@ -294,10 +306,11 @@ function morning() {
 async function run() {
   for (;;) {
     if (todo.length) {
-      while (todo.length) await todo.shift()();
+      await todo.shift()();
       at = null;
       news(performance.now());
       refresh();
+      if (todo.length) { await sleep(900); continue; } // the steps of one experiment, before the village goes on
     }
     if (tape && world.t >= tape.ticks) {
       setSpeed(0);

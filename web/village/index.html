@@ -33,6 +33,7 @@
   .head small, small { color:var(--dim); font-size:12px; }
   .tag { font-size:11px; line-height:16px; padding:0 5px; background:var(--sunk); color:var(--dim); white-space:nowrap; }
   .tag.model { color:var(--lamp); }
+  .tag.yours { color:var(--ink); background:var(--lamp); }
 
   /* who makes what of whom */
   #table { border-collapse:separate; border-spacing:2px; }
@@ -65,6 +66,7 @@
   .hand { display:grid; gap:7px; padding:8px 10px; margin-bottom:12px; background:var(--sunk); box-shadow:0 0 0 2px var(--edge); font-size:12.5px; }
   .hand > div { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; } .hand b { min-width:5.6em; color:var(--lamp); font-weight:600; }
   .hand button { padding:1px 8px; } select { font:inherit; color:var(--txt); background:#2b3a33; border:0; padding:2px 4px; box-shadow:0 0 0 2px var(--ink); }
+  .try { display:flex; align-items:center; gap:10px; margin:6px 0; color:inherit; } .try button { flex:none; min-width:9.5em; }
   .six { height:9px; min-width:70px; background:var(--sunk); position:relative; } .six i { position:absolute; left:0; top:0; bottom:0; min-width:1px; }
   .who { display:flex; gap:12px; align-items:center; margin-bottom:10px; }
   .who canvas { width:56px; height:56px; image-rendering:pixelated; background:#6d9f58; box-shadow:0 0 0 2px var(--ink); flex:none; }

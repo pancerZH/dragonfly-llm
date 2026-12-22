@@ -10,11 +10,13 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+import torch
 
 pytest.importorskip("transformers")
 
 from dragonfly.npc import village as V  # noqa: E402
 from dragonfly.npc.stance import OF_KIND, STATES  # noqa: E402
+from dragonfly.npc.store import SLOTS, ExactWriteHead, record_type  # noqa: E402
 from test_npc import tiny_pool  # noqa: E402
 
 ENGINE = Path(__file__).resolve().parents[1] / "web/village/engine"
@@ -36,6 +38,51 @@ def test_the_page_judges_acts_by_the_rule_of_the_training(monkeypatch):
     got = node(f"import {{ stanceOf }} from 'file://{ENGINE}/rule.js'; import fs from 'node:fs';"
                "console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(stanceOf)))", acts)
     assert got == [OF_KIND[V.attitude(a)] for a in acts] and set(got) == set(STATES)
+
+
+def test_the_page_keeps_the_same_six_numbers_as_the_store():
+    rng, head = random.Random(0), ExactWriteHead(16, SLOTS)
+    acts = [[rng.choice(["", "~", "^"]) + rng.choice(V.KINDS) for _ in range(rng.randint(0, 7))] for _ in range(200)]
+    want = torch.zeros(len(acts), SLOTS)
+    for i, row in enumerate(acts):
+        for a in row:
+            source, kind = (torch.tensor([x]) for x in record_type(a))
+            add, forget = head.change(source, kind, torch.zeros(1, 0))
+            want[i] = want[i] - forget[0] * want[i] + add[0]
+    got = node(f"import {{ keptOf }} from 'file://{ENGINE}/rule.js'; import fs from 'node:fs';"
+               "console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(keptOf)))", acts)
+    assert torch.allclose(torch.tensor(got), want, atol=1e-5)
+
+
+VILLAGE = f"""
+import {{ RecordingBrain, ReplayBrain, StandInBrain }} from 'file://{ENGINE}/brain.js';
+import {{ GUEST, World }} from 'file://{ENGINE}/world.js';
+const village = async (brain, ticks, seed = 1) => {{ const w = new World({{ seed, brain }}); await w.init(); while (w.t < ticks) await w.tick(); return w; }};
+const print = (x) => console.log(JSON.stringify(x));
+"""
+
+
+def test_a_recording_plays_the_same_village_again():
+    a, b = node(VILLAGE + """
+        const rec = new RecordingBrain(new StandInBrain({ noise: 0.1 })), first = await village(rec, 700, 3);
+        const file = JSON.parse(JSON.stringify(rec.file(3, first.t))), again = await village(new ReplayBrain(file), file.ticks, file.seed);
+        print([first, again].map((w) => [w.log, w.lived, w.history]));""")
+    assert a == b and len(a[0]) > 50
+
+
+def test_the_visitor_acts_and_changes_memories():
+    r = node(VILLAGE + """
+        const w = await village(new StandInBrain(), 0), see = (v) => w.now[v][GUEST].state, out = {};
+        await w.guestDeed("Anna", "violent"); out.hit = see("Anna");
+        await w.guestAsks("Anna", "horse"); out.horse = w.log.at(-1).answers[0].choice;
+        await w.guestTells("Otto", GUEST, "kind"); out.told = see("Otto");
+        await w.swap("Anna", "Otto"); out.swapped = [see("Anna"), see("Otto")];
+        await w.guestAsks("Anna", "horse"); out.after = w.log.at(-1).answers[0].choice;
+        await w.forget("Otto", GUEST); out.forgot = see("Otto");
+        out.asRule = w.all.every(([v, p]) => w.now[v][p].state === w.now[v][p].rule);
+        print(out);""")
+    assert r == {"hit": "fear", "horse": " refuse", "told": "trust", "swapped": ["trust", "fear"], "after": " agree",
+                 "forgot": "stranger", "asRule": True}
 
 
 def test_the_village_speaks_sentences_the_model_was_trained_or_tested_on():
@@ -76,6 +123,14 @@ def test_the_backend_answers_the_calls_of_the_page(monkeypatch):
         assert len(p) == 1 and sum(p[0]) == pytest.approx(1)
         s = call("stances", pairs=[["Anna", "Otto"], ["Otto", "Anna"]])
         assert len(s) == 2 and all(x["state"] in STATES and sum(x["calm"]) == pytest.approx(1) for x in s)
+        assert all(len(x["kept"]) == SLOTS for x in s) and any(s[0]["kept"]) and not any(s[1]["kept"])
+        call("swap", a="Anna", b="Otto")
+        assert pool.W["Otto"].abs().sum() > 0 and pool.W["Anna"].abs().sum() == 0
+        call("forget", npc="Otto", person="Otto")
+        u = pool.agent.key(torch.tensor(pool.tok(" Otto", add_special_tokens=False)["input_ids"]))
+        assert (u @ pool.W["Otto"]).abs().max() < 1e-3
+        call("forget", npc="Otto")
+        assert pool.W["Otto"].abs().sum() == 0
         for bad in (("nope", {}), ("choose", {"items": [{"npc": "Otto", "text": "a", "options": ["xy"], "drives": [0, 0, 0]}]})):
             with pytest.raises(urllib.error.HTTPError) as e:
                 call(bad[0], **bad[1])

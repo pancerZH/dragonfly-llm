@@ -29,7 +29,7 @@ export const PEOPLE = [
 
 // The visitor: you, by name. Not a villager; they remember you and talk about you like anyone else.
 export const GUEST = "Leo";
-const zhName = (id) => (id === GUEST ? "你" : id);
+const zhName = (id) => (id === GUEST ? "你" : id), tidy = (zh) => zh.replace(/ ?你 ?/g, "你");
 
 // Chance that a meeting makes someone of this temper do something to the other, before the stances count.
 export const TEMPER = {
@@ -265,7 +265,7 @@ export class World {
   deed(from, to, kind, at = placeAt(to.x, to.y)) {
     const d = this.rng.pick(DEEDS[kind].filter((x) => !x.at || x.at === at)), place = PLACE[at];
     const v = { n: from.id, m: to.id };
-    const ev = this.emit("deed", { who: [from.id, to.id], kind, zh: `${place?.zh ?? ""}${zhName(from.id)} ${fill(d.zh, v)}` });
+    const ev = this.emit("deed", { who: [from.id, to.id], kind, zh: tidy(`${place?.zh ?? ""}${zhName(from.id)} ${fill(d.zh, v)}`) });
     this.live(to, ` ${place?.en ?? ""}${from.id} ${d.en}.`, ev.zh, ev, from.id, kind);
     if (kind === "violent") to.fear = clamp(to.fear + 1.2);
     to.hunger = clamp(to.hunger + (FEED[kind] ?? 0));
@@ -294,7 +294,7 @@ export class World {
   }
 
   tell(from, to, about, kind) {
-    const ev = this.emit("told", { who: [from, to.id], about, kind, zh: fill(TOLD[kind].zh, { n: zhName(about), t: zhName(from) }) });
+    const ev = this.emit("told", { who: [from, to.id], about, kind, zh: tidy(fill(TOLD[kind].zh, { n: zhName(about), t: zhName(from) })) });
     this.live(to, " " + fill(TOLD[kind].en, { n: about, t: from }), ev.zh, ev, about, "~" + kind);
     return ev;
   }
@@ -336,7 +336,7 @@ export class World {
   }
 
   async changed(pairs, zh, who) {
-    const ev = this.emit("memory", { who, zh });
+    const ev = this.emit("memory", { who, zh: tidy(zh) });
     await this.read(pairs, pairs.map(() => ev.id));
   }
 

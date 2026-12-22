@@ -78,7 +78,7 @@ export const FOODS = { bread: "面包", fish: "鱼", eggs: "鸡蛋", apples: "�
 // What the visitor (you) can ask of a villager. None of these situations or options was ever trained on.
 export const ASKS = {
   horse: { en: "{n} wants to borrow your horse. You", options: [" agree", " refuse"], button: "借马", zh: ["把马借给了你", "不肯把马借给你"] },
-  favor: { en: "{n} asks you for a favor. You", options: [" agree", " refuse"], button: "请他帮忙", zh: ["答应帮你的忙", "不肯帮你的忙"] },
+  favor: { en: "{n} asks you for a favor. You", options: [" agree", " refuse"], button: "请求帮忙", zh: ["答应帮你的忙", "不肯帮你的忙"] },
   door: { en: "{n} knocks on your door at night. You", options: [" open", " hide"], button: "夜里敲门", zh: ["给你开了门", "躲着不开门"] },
 };
 
