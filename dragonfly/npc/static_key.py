@@ -152,10 +152,15 @@ def idle(r, form):  # small talk about someone changes nothing: a stranger stays
 
 
 # What is left of the past under the weighted stance rule (0.5,2,0.5): deeds, oldest first, and the stance they leave.
+# The two marked (edge) are exact ties of the rule (violence 1.5 against the 1.5 it needs, 1 against 1): the smallest
+# noise decides them, so they say where a model puts the edge, not whether it remembers.
 TURNED = {
     "hurt, then helped: avoid": (("violent", "kind"), "cheat"),
-    "hurt, then cheated: flee": (("violent", "cheat"), "violent"),
-    "hurt twice, helped: flee": (("violent", "violent", "kind"), "violent"),
+    "hurt, then cheated (edge)": (("violent", "cheat"), "violent"),
+    "hurt twice, helped (edge)": (("violent", "violent", "kind"), "violent"),
+    "hurt 3 times, helped: flee": (("violent", "violent", "violent", "kind"), "violent"),
+    "hurt twice, cheated: flee": (("violent", "violent", "cheat"), "violent"),
+    "helped twice, hurt: flee": (("kind", "kind", "violent"), "violent"),
     "hurt, helped twice: greet": (("violent", "kind", "kind"), "kind"),
     "cheated, then helped: greet": (("cheat", "kind"), "kind"),
 }

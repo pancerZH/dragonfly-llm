@@ -29,7 +29,8 @@ if __name__ == "__main__":
     people = next(d for d in (load(n, "people") for n in names) if d)
     for k in people:
         if not k.startswith("relation"):
-            row(k, [cell(n, "people", lambda d: f"{d[k]['all']:.3f}") for n in names], ">= 0.85")
+            row(k, [cell(n, "people", lambda d: f"{d[k]['all']:.3f}") for n in names],
+                "" if "(edge)" in k else ">= 0.85")
     rel = next(k for k in people if k.startswith("relation"))
     row("relative's deed: greet n", [cell(n, "people", lambda d: "/".join(f"{v['greet']:.2f}" for v in d[rel].values())) for n in names])
     for part, label in (("reworded", "hand-written deeds"), ("reworded2", "unseen deeds")):
