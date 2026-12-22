@@ -6,7 +6,7 @@ transformers = pytest.importorskip("transformers")
 from dragonfly.npc.model import NPCAgent, NPCConfig  # noqa: E402
 
 
-def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, key_whiten=False, key_code=False):
+def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, key_whiten=False, key_code=False, write_blind=False):
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8,
                                    tie_word_embeddings=True)
@@ -14,7 +14,7 @@ def tiny_agent(key_layer=-1, gate_rank=0, value_pool=False, erase_gate=False, ke
     lm = transformers.Qwen3ForCausalLM(cfg)
     return NPCAgent(NPCConfig(split_layer=1, concept_dim=4, state_dim=3, key_layer=key_layer, key_dim=16,
                               gate_rank=gate_rank, value_pool=value_pool,
-                              erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code), lm=lm,
+                              erase_gate=erase_gate, key_whiten=key_whiten, key_code=key_code, write_blind=write_blind), lm=lm,
                     dtype=torch.float32)
 
 
@@ -195,7 +195,7 @@ def tiny_pool(**key):
     return NPCPool(agent.eval(), CharTok())
 
 
-@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=True)])
+@pytest.mark.parametrize("key", [dict(key_layer=-1), dict(key_layer=1), dict(key_code=True, gate_rank=4, erase_gate=True, write_blind=True)])
 def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step(key):
     pool = tiny_pool(**key)
     for n in ("a", "b"):
@@ -440,3 +440,35 @@ def test_word_codes_are_unrelated_between_words_and_shared_by_spellings_of_one()
     o = (u @ u.T)[~torch.eye(64, dtype=torch.bool)]
     assert torch.allclose(u.norm(dim=-1), torch.ones(64)) and abs(o.mean()) < 0.02 and o.std() < 1.3 * 32**-0.5
     assert not any(k.startswith("key_") for k in agent.heads_state_dict())
+
+
+def test_blind_writes_depend_on_the_text_alone_and_decisions_write_nothing():
+    agent = tiny_agent(write_blind=True, gate_rank=4, erase_gate=True)
+    ids, mask, last, cand = batch()
+    s = torch.zeros(3, 3)
+    with torch.no_grad():
+        agent.v_concept.mul_(20)
+        W = torch.randn(3, 32, 4) * 0.5  # a crowded memory
+        _, W1, g1 = agent.step(ids, mask, last, cand, s, W)
+        _, W0, g0 = agent.step(ids, mask, last, cand, s, torch.zeros_like(W))
+        assert torch.equal(g1, g0) and not torch.allclose(W1, W)  # the same gates whatever is remembered
+        live = torch.tensor([True, False, True])
+        lg, Wm, g = agent.step(ids, mask, last, cand, s, W, write=live)
+        read, _, _ = agent.step(ids, mask, last, cand, s, W, write=False)
+    assert torch.equal(Wm[1], W[1]) and torch.equal(Wm[0], W1[0]) and g[1].abs().sum() == 0
+    assert torch.allclose(lg[1], read[1], atol=1e-5) and not torch.allclose(lg[0], read[0], atol=1e-3)
+
+
+def test_idle_talk_is_a_neutral_step_with_no_record(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    monkeypatch.setattr(V, "IDLE_TEXTS", {"train": [" Sam sweeps.", " Sam talks to Mara."]})
+    rng, seen = random.Random(0), set()
+    for _ in range(60):
+        st = V.neutral(rng, "train", "Leo", cast=["Leo", "Ann"])
+        assert st.kind == "neutral" and "Leo" in st.text and "Sam" not in st.text and "Mara" not in st.text
+        seen.add(st.text)
+    assert {" Leo sweeps.", " Leo talks to Ann."} < seen
+    assert all("Ann" not in V.neutral(rng, "train", "Leo").text for _ in range(20))  # nobody else around

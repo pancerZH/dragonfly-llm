@@ -19,6 +19,7 @@ from dragonfly.npc.distill import distill_loss, seq_distill_loss
 from dragonfly.npc.model import NPCAgent, NPCConfig
 
 QUIET = ("neutral", "distract")
+LIVED = ("event", *QUIET)  # the other steps are decisions
 
 
 class Encoder:
@@ -41,6 +42,7 @@ class Encoder:
             "state": torch.tensor(state, device=self.device),
             "label": torch.tensor([s.label for s in steps], device=self.device),
             "quiet": torch.tensor([s.kind in QUIET for s in steps], device=self.device),
+            "live": torch.tensor([s.kind in LIVED for s in steps], device=self.device),
             "tags": [getattr(s, "tag", "") or s.kind for s in steps],
         }
 
@@ -77,6 +79,11 @@ def make_tokenizer(name):
     return tok
 
 
+def writes(agent, b):
+    """`write` for a batch that mixes lived sentences and decisions."""
+    return b["live"] if agent.cfg.write_blind else True
+
+
 def lm_kl(agent, b, h_mod, W=None, n_pos=4):
     """Training-only language preservation: KL(reference || NPC) of the next-token distribution at a
     few random positions before the last one (the decision stays free). The reference is the plain LM,
@@ -92,7 +99,8 @@ def lm_kl(agent, b, h_mod, W=None, n_pos=4):
             h_ref = agent.base_hidden(b["ids"], b["mask"])
         else:
             h_ref = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], torch.zeros_like(b["state"]),
-                               W.detach(), write=False, return_hidden=True)[3]
+                               W.detach(), write=writes(agent, b) if agent.cfg.write_blind else False,
+                               return_hidden=True)[3]
         ref = F.log_softmax(agent.lm.lm_head(h_ref[rows, pos]).float(), -1)
     mod = F.log_softmax(agent.lm.lm_head(h_mod[rows, pos]).float(), -1)
     keep = (w.sum(1) > 0).float()[:, None]
@@ -110,7 +118,7 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, kl=False, kl_re
         for t in range(K):
             b = enc.batch([life.steps[t] for life in lives])
             logits, W_next, g_raw, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W,
-                                                  write, return_hidden=True)
+                                                  write and writes(agent, b), return_hidden=True)
             if route:
                 b["route"] = route_loss(agent.last_g, enc.doer_mask([life.steps[t] for life in lives], b["ids"].size(1)))
             logits = logits.masked_fill(~b["cand_mask"], -1e9)
@@ -169,6 +177,8 @@ def main():
                     help="contextual key from this layer's hidden state (must equal --split_layer); -1 = static key")
     ap.add_argument("--key_dim", type=int, default=512)
     ap.add_argument("--route", type=float, default=0.0, help="weight of route_loss: teach directly to write events down, at the right name")
+    ap.add_argument("--write_blind", action="store_true", help="events are written without reading memory, decisions "
+                                                              "read without writing")
     ap.add_argument("--key_code", action="store_true", help="static key = a random code per word (names do not overlap)")
     ap.add_argument("--key_whiten", action="store_true", help="static key from whitened embeddings (names overlap less)")
     ap.add_argument("--erase_gate", action="store_true",
@@ -210,7 +220,7 @@ def main():
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     key_layer=args.key_layer, key_dim=args.key_dim, gate_rank=args.gate_rank, value_pool=args.value_pool,
                     erase_gate=args.erase_gate, key_whiten=args.key_whiten,
-                    key_code=args.key_code)
+                    key_code=args.key_code, write_blind=args.write_blind)
     agent = NPCAgent(cfg).to(dev)
     agent.write_head.value_dropout = args.value_dropout
     if args.init:

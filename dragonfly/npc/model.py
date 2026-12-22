@@ -20,6 +20,9 @@ The pretrained LM (`transformers` causal LM, e.g. Qwen3) stays frozen; only thes
     With `erase_gate` a sentence can add to what is remembered without wiping it, `(v - e u_j^T W_t)`, e in (0, 1)
     from h_last and near 1 at the start. One gate for both cannot treat a rumour right: written strongly enough to
     count when it is all the NPC knows, it also erases what that person did to the NPC.
+    With `write_blind` a sentence is either lived through (written, the memory not read) or decided on (read, nothing
+    written). Reading while writing puts everyone's faint traces on every word, which in a big village shuts the gate
+    on one event in five; and what is written then depends on the text alone.
     With `value_pool` the value also reads the whole sentence, `v_raw += V2 sum_j softmax(a . h_j) h_j`, `V2 = 0` at
     the start: in wording the templates never used, the last token alone misses part of what was done.
   - `M_phys` right after the write, on the RMS-normalised hidden state (LLM hidden states carry
@@ -52,6 +55,7 @@ class NPCConfig:
     style_layer: int = -1
     key_layer: int = -1  # >= 0: contextual key, from that layer's hidden state (= split_layer); -1: static key
     key_dim: int = 512
+    write_blind: bool = False  # events are written without reading memory, decisions read without writing
     key_code: bool = False  # static key = a random code per word, unrelated between words
     key_whiten: bool = False  # static key from whitened embeddings: names overlap less
     erase_gate: bool = False  # the sentence sets how much of the old impression a write wipes
@@ -326,7 +330,14 @@ class NPCAgent(nn.Module):
         """One single-frame pass. Returns candidate logits `(B, n_cand)`, `W_next`, per-token `g_raw`
         (and the final hidden states of every position when `return_hidden`). `read_keep` (B, T) scales
         the memory read per token (diagnostics: read only at the name, or everywhere but there). `prefix`
-        (P, d): learned input embeddings put before the text (the trained-prompt ICL baseline)."""
+        (P, d): learned input embeddings put before the text (the trained-prompt ICL baseline). `write` may be a (B,)
+        bool mask of the rows that live through their sentence, the others decide; it matters with `write_blind`."""
+        live = None
+        if self.cfg.write_blind and write is not False:
+            live = torch.ones(len(ids), device=ids.device) if write is True else write.float()
+            keep = (1.0 - live)[:, None].expand(ids.shape)
+            read_keep = keep if read_keep is None else read_keep * keep
+            write = True
         x0, extra = self.embed(ids)
         if prefix is not None:
             assert not self._ple and not self.cfg.key_code, "a soft prompt has no token ids"
@@ -340,6 +351,9 @@ class NPCAgent(nn.Module):
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:
             ctx, self._ctx = self._ctx, None
+        if live is not None:
+            ctx["W_next"] = torch.where(live[:, None, None] > 0, ctx["W_next"], W)
+            ctx["g_raw"], ctx["g"] = ctx["g_raw"] * live[:, None], ctx["g"] * live[:, None]
         self.last_g = ctx["g"]  # what each token got of this step's write (train.route_loss)
         h = out.last_hidden_state[torch.arange(ids.size(0), device=ids.device), last_idx]
         head = self.lm.get_output_embeddings().weight[cand_ids]  # (B, n_cand, d)

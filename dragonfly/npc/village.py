@@ -294,6 +294,7 @@ def load_reworded(path, share):
 HEARSAY_TEXTS: dict[str, dict[str, list[str]]] = {}
 WITNESS_TEXTS: dict[str, dict[str, list[str]]] = {}
 HEARSAY = WITNESS = 0.0
+IDLE_TEXTS: dict[str, list[str]] = {}  # {split: [" Sam sweeps the porch.", " Sam talks to Mara by the well."]}: no one's record
 
 
 def load_bank(path):
@@ -303,6 +304,7 @@ def load_bank(path):
         ACTIONS[k]["train"] += [a for a in bank["deeds"]["train"][k] if a not in ACTIONS[k]["train"]]
         ACTIONS[k]["bank"] = bank["deeds"]["test"][k]
     HEARSAY_TEXTS.update(bank["hearsay"])
+    IDLE_TEXTS.update({sp: d["neither"] for sp, d in bank.get("idle", {}).items()})
     if "reputation" in bank:  # short flat statements ("Sam would steal from a blind man"): hearsay too, tested apart
         HEARSAY_TEXTS["train"] = {k: bank["hearsay"]["train"][k] + bank["reputation"]["train"][k] for k in KINDS}
         HEARSAY_TEXTS["reputation"] = bank["reputation"]["test"]
@@ -367,7 +369,11 @@ def deed(rng, split, n, kind, acts, s, cast=()):
     return ev(rng, split, n, kind, s)
 
 
-def neutral(rng, split, n, s=(0.0, 0.0, 0.0)):
+def neutral(rng, split, n, s=(0.0, 0.0, 0.0), cast=()):
+    if IDLE_TEXTS and rng.random() < 0.8:  # the hand-written ones are few, and a short reputation looks like them
+        others = [o for o in cast if o != n]
+        text = rng.choice([t for t in IDLE_TEXTS[split] if others or "Mara" not in t])
+        return Step(_about(text, n, "", rng.choice(others) if others else None, s).text, "neutral", s, name=n)
     return Step(_t(rng, NEUTRAL, split).format(n=n), "neutral", s, name=n)
 
 
@@ -470,7 +476,7 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
         n = rng.choice(cast)
         return deed(rng, split, n, act_kind(n), acts, s, cast)
     if r < 0.36:
-        return neutral(rng, split, rng.choice(cast), s)
+        return neutral(rng, split, rng.choice(cast), s, cast)
     if r < 0.46:
         return distract(rng, split, s)
     if r < 0.68:

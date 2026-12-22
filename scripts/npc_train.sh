@@ -11,7 +11,7 @@ SEED=$1; NAME=${2:-m1-s$1}
 mkdir -p ckpt runs/npc
 T="uv run --group llm python -m dragonfly.npc.train --model LiquidAI/LFM3-1.7B-Base --split_layer 10 --concept_dim 8
    --state_channels 4 --min_cast 1 --drive_dropout 0.2 --lm_kl 0.3 --lm_kl_ref memory --seed $SEED
-   --key_code --gate_rank 64 --erase_gate --value_pool --route 0.3"
+   --key_code --write_blind --gate_rank 64 --erase_gate --value_pool --route 0.3"
 $T --lr 1e-3 --steps 3000 --write_cost_delay 1500 --write_cost_ramp 300 --lm_kl_delay 1500 \
    --save ckpt/npc-$NAME-stage1.pt > runs/npc/$NAME-stage1.log 2>&1
 $T --lr 7e-4 --steps 8000 --write_cost_delay 0 --write_cost_ramp 1 --init ckpt/npc-$NAME-stage1.pt \

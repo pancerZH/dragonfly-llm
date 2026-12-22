@@ -30,7 +30,7 @@ import torch.nn.functional as F
 from dragonfly.npc import village as V
 from dragonfly.npc.crowd import SP, Z, logits_of, make_crowd
 from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer
+from dragonfly.npc.train import Encoder, make_tokenizer, writes
 
 OPT = ("greet", "avoid", "flee")  # = KINDS order: kind, cheat, violent
 LAMBDAS = (0.0, 0.25, 0.5, 0.7, 0.85, 1.0)
@@ -69,7 +69,7 @@ def record(agent, enc, streams, every, seed=0):
                 rows.append({"agent": i, "t": t, "name": n, "when": when, "p": [round(x, 4) for x in p],
                              "hist": list(hist[i].get(n, []))})
         b = enc.batch(steps)
-        _, W, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=True)
+        _, W, _ = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], W, write=writes(agent, b))
         for i, s in enumerate(steps):
             if s.kind == "event":
                 hist[i].setdefault(s.name, []).append((t, s.tag))

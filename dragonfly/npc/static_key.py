@@ -143,6 +143,18 @@ WITNESS_TESTS = {
 }
 
 
+def idle(r, form):  # small talk about someone changes nothing: a stranger stays one, a known person's stance stands
+    (n, m), k = r.sample(V.TEST_NAMES, 2), r.choice(V.KINDS)
+    talk = [V.neutral(r, SP, n, cast=[n, m]) for _ in range(3)]
+    if form == "stranger":
+        return talk + [V.meet(r, SP, n, None, (r.uniform(-1, 1), r.uniform(-1, 1), -1.0))]
+    return [V.ev(r, SP, n, k)] + talk + [V.meet(r, SP, n, k, rs(r))]
+
+
+IDLE_TESTS = {
+    "idle talk about a stranger": lambda r: idle(r, "stranger"),
+    "deed, then idle talk": lambda r: idle(r, "known"),
+}
 REPUTATION_TESTS = {
     "short reputation 1 person": lambda r: (lambda n, k: [V.heard(r, "reputation", n, k), V.distract(r, SP),
                                                           V.meet(r, SP, n, k, rs(r))])(r.choice(V.TEST_NAMES), r.choice(V.KINDS)),
@@ -179,7 +191,8 @@ def main():
         V.load_bank(args.bank)
     res = {}
     for name, make in (TESTS | (BANK_TESTS if args.bank else {}) | (WITNESS_TESTS if V.WITNESS_TEXTS else {})
-                       | (REPUTATION_TESTS if "reputation" in V.HEARSAY_TEXTS else {})).items():
+                       | (REPUTATION_TESTS if "reputation" in V.HEARSAY_TEXTS else {})
+                       | (IDLE_TESTS if V.IDLE_TEXTS else {})).items():
         rng = random.Random(17)
         s = summarize(run(agent, enc, [make(rng) for _ in range(args.n)])[0])
         res[name] = s
