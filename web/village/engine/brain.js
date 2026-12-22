@@ -40,10 +40,12 @@ export class StandInBrain {
     this.info = { name: "规则替身", standin: true, caps: { hearsay: true, witness: true } };
   }
 
+  once(items) { if (new Set(items.map((i) => i.npc)).size < items.length) throw new Error("an npc comes at most once per call"); }
   async wait() { if (this.lag) await new Promise((r) => setTimeout(r, this.lag)); }
   async reset(npcs) { this.mem = Object.fromEntries(npcs.map((n) => [n, {}])); }
 
   async observe(items) {
+    this.once(items);
     await this.wait();
     for (const { npc, mark } of items) if (mark) (this.mem[npc][mark.about] ??= []).push(mark.act);
   }
@@ -58,6 +60,7 @@ export class StandInBrain {
   }
 
   async choose(items) {
+    this.once(items);
     await this.wait();
     return items.map(({ npc, options, drives, mark }) => {
       const [hunger, fatigue, fear] = drives;

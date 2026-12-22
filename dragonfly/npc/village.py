@@ -310,6 +310,8 @@ def load_bank(path):
         HEARSAY_TEXTS["train"] = {k: bank["hearsay"]["train"][k] + bank["reputation"]["train"][k] for k in KINDS}
         HEARSAY_TEXTS["reputation"] = bank["reputation"]["test"]
     WITNESS_TEXTS.update(bank.get("witness", {}))
+    for sp, texts in bank.get("plain", {}).items():  # "You see Sam punch Mara.": as short as small talk about two people
+        WITNESS_TEXTS["plain " + sp] = texts
 
 
 def heard(rng, split, n, kind, teller=None, s=(0.0, 0.0, 0.0)):
@@ -320,6 +322,8 @@ def heard(rng, split, n, kind, teller=None, s=(0.0, 0.0, 0.0)):
 
 def seen(rng, split, n, kind, other, s=(0.0, 0.0, 0.0), other_first=None):
     """You see n do something to `other`; other_first picks the word order ("Mara is punched by Sam"), None = any."""
+    if split == "train" and "plain train" in WITNESS_TEXTS and rng.random() < 0.5:
+        split = "plain train"
     return _about(rng.choice([t for t in WITNESS_TEXTS[split][kind] if other_first in (None, mara_first(t))]),
                   n, kind, other, s, "^")
 

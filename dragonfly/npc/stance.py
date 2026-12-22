@@ -15,7 +15,7 @@ from dragonfly.npc import village as V
 
 STATES = ("trust", "stranger", "wary", "fear")
 OF_KIND = {"kind": "trust", None: "stranger", "cheat": "wary", "violent": "fear"}  # village.attitude -> state
-LINES = V.MEET["test"]
+LINES = V.MEET["test"][:3]
 
 
 def state_of(calm, afraid):

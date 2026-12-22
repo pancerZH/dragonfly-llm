@@ -89,7 +89,13 @@ export class World {
     this.t++;
     if (this.tod === 0) for (const p of this.people) this.wake(p);
     for (const p of this.people) this.move(p);
-    const asks = [...this.meetings(), ...this.offers(), ...this.beds()];
+    const asks = [], asked = new Set(); // nobody faces two situations at once
+    for (const some of [this.meetings, this.offers, this.beds]) {
+      for (const a of some.call(this, asked)) {
+        asks.push(a);
+        for (const q of a.ask) asked.add(q.npc);
+      }
+    }
     if (asks.length) {
       const people = asks.flatMap((a) => a.ask);
       const answers = await this.brain.choose(people.map((q) => ({ ...q, drives: this.drives(q.npc) })));
@@ -283,11 +289,11 @@ export class World {
     this.live(to, " " + fill(TOLD[kind].en, v), ev.zh, ev, p.id, "~" + kind);
   }
 
-  offers() {
+  offers(asked) {
     const out = [];
     for (const s of this.people) {
       if (!s.goal?.stall || !this.arrived(s)) continue;
-      const c = this.people.find((p) => p.goal?.shop && !p.shopped && !p.busy && this.arrived(p) && STALLS[s.stall].front.some(([x, y]) => x === p.x && y === p.y));
+      const c = this.people.find((p) => !asked.has(p.id) && p.goal?.shop && !p.shopped && !p.busy && this.arrived(p) && STALLS[s.stall].front.some(([x, y]) => x === p.x && y === p.y));
       if (!c) continue;
       c.shopped = true;
       const text = " " + fill(this.rng.pick(TRADE), { n: s.id, f: s.sells });
@@ -305,9 +311,9 @@ export class World {
     if (s.temper === "sly" && this.rng.next() < 0.4) this.deed(s, c, "cheat", "stall");
   }
 
-  beds() {
+  beds(asked) {
     if (this.tod !== BEDTIME - 2) return [];
-    return this.people.filter((p) => this.free(p) && p.home !== "tavern" && placeAt(p.x, p.y) === "tavern").map((p) => ({
+    return this.people.filter((p) => !asked.has(p.id) && this.free(p) && p.home !== "tavern" && placeAt(p.x, p.y) === "tavern").map((p) => ({
       ask: [{ npc: p.id, text: " " + this.rng.pick(INN), options: OPTIONS.inn }],
       then: (r) => {
         p.inn = r.choice === " rent";

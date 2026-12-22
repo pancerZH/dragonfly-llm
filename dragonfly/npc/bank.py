@@ -99,7 +99,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", required=True)
-    ap.add_argument("--parts", default="deeds,hearsay,witness,reputation,idle", help="which to write; the file keeps its other parts")
+    ap.add_argument("--parts", default="deeds,hearsay,witness,reputation,idle,plain", help="which to write; the file keeps its other parts")
     args = ap.parse_args()
     wait_ready()
 
@@ -146,6 +146,16 @@ def main():
         return [(sp, kind, " " + t + ".") for t in got if 2 < len(t.split()) < 18 and len(re.findall(r"\bSam\b", t)) == 1
                 and len(re.findall(r"\bMara\b", t)) == int(two) and '"' not in t]
 
+    def ask_plain(job):  # what a game writes: "You see Sam punch Mara."
+        sp, kind, deed = job
+        got = lines(f"Sentence: Sam {deed}. Now it is Mara, not you, that this is done to, and you only see it happen. Write it as two "
+                    "very short, plain sentences, one per line: the first begins with 'You see Sam' and goes on with the plain verb, "
+                    "for example 'You see Sam punch Mara'; the second begins with Mara and names Sam later, for example 'Mara is "
+                    "punched by Sam'. Same deed, no details added. Use 'they' or 'their' instead of a second Sam or Mara.")
+        return [(sp, kind, " " + t + ".") for t, first in zip(got, ("You see Sam ", "Mara")) if t.startswith(first)
+                and 3 < len(t.split()) < 17 and len(re.findall(r"\bSam\b", t)) == 1 and len(re.findall(r"\bMara\b", t)) == 1
+                and not re.search(r"\byour?\b", t) and '"' not in t]
+
     def ask_witness(job):
         sp, kind, scene, other_first = job
         order = ("Mara comes first in the sentence and Sam only later, for example 'Mara is ... by Sam' or 'Mara ... when Sam ...'. "
@@ -159,10 +169,10 @@ def main():
 
     def keep(kind_of, rows):  # a second reading that does not know the intended label
         def sure(r):
-            judge = JUDGE["hearsay" if kind_of == "reputation" else kind_of]
+            judge = JUDGE[{"reputation": "hearsay", "plain": "witness"}.get(kind_of, kind_of)]
             text = f"Sam {r[2]}." if kind_of == "deed" else r[2].strip()
             lp, _ = choose([{"role": "system", "content": judge}, {"role": "user", "content": text}],
-                           [*V.KINDS, "neither"] if kind_of in ("witness", "idle") else list(V.KINDS))
+                           [*V.KINDS, "neither"] if kind_of in ("witness", "plain", "idle") else list(V.KINDS))
             rest = max(v for k, v in lp.items() if k != r[1])
             return lp[r[1]] > rest + 1.0
         ok = pmap(sure, rows)
@@ -182,12 +192,16 @@ def main():
                                                                   for k in V.KINDS for m in (False, True)]), [])),
         "reputation": lambda: keep("reputation", sum(pmap(ask_reputation, [(sp, k, w, i) for sp, ws in ANGLES.items() for w in ws
                                                                           for k in V.KINDS for i in range(3)]), [])),
+        # from the deeds: 300 training ones per kind, 80 unseen ones
+        "plain": lambda: keep("plain", sum(pmap(ask_plain, [
+            (sp, k, a) for k in V.KINDS for sp, ds, n in (("train", V.ACTIONS[k]["train"] + out["deeds"]["train"][k], 300), ("test", out["deeds"]["test"][k], 80))
+            for a in random.Random(0).sample(ds, n)]), [])),
         "idle": lambda: keep("idle", sum(pmap(ask_idle, [(sp, "neither", w, m) for sp, ws in CHORES.items() for w in ws
                                                          for m in (False, True)]), [])),
     }
     for name in parts:
         kinds = ["neither"] if name == "idle" else V.KINDS
-        rows, limit = jobs[name](), 0.7 if name == "deeds" else 0.8
+        rows, limit = jobs[name](), {"deeds": 0.7, "plain": 1.01}.get(name, 0.8)  # plain ones may share all their words
         out[name] = {"test": {}, "train": {}}
         hand = [a for k in V.KINDS for sp in ("test", "test2") for a in V.ACTIONS[k].get(sp, [])] if name == "deeds" else []
         if name == "reputation":  # people.py's hand-written ones stay unseen

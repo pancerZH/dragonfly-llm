@@ -10,7 +10,7 @@ Serves web/ and answers POST /api/<call> with JSON, one call at a time (web/vill
     choose  {items: [{npc, text, options, drives}]} -> [[probability per option]]
     stances {pairs: [[npc, person]]}             -> [{state, calm, afraid}]  (stance.py)
 
-`--caps hearsay,witness` says which second-hand sentences the checkpoint was trained on; the world holds back the rest.
+`--caps` says which second-hand sentences the villagers hear and see (hearsay, witness); the world holds back the rest.
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--caps", default="", help="hearsay,witness: what the checkpoint was trained on besides deeds")
+    ap.add_argument("--caps", default="hearsay,witness", help="what else than deeds done to them the villagers learn from")
     ap.add_argument("--port", type=int, default=8010)
     ap.add_argument("--device", default="cuda")
     args = ap.parse_args()
