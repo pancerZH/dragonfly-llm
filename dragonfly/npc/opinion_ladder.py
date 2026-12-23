@@ -5,6 +5,7 @@ order, keeps some numbers, and a small network answers the four situations from 
     latest deed         a table by the type of the last deed
     milestone 1         a table by the stance of its rule (keep 0.5, violence twice)
     keep L              the store's formula with every keep, and a network
+    keep 0.5, 0.8, 0.97 the formula at three paces at once
     table               the learned update, two copies (store.py)
     table + look        and a write weighed by what is known of the person
     any memory          a recurrent network on the types: what types and order can tell at all
@@ -68,6 +69,18 @@ class ByStore(nn.Module):
 
     def forward(self, types, words):
         return self.reader(kept(self.head, types))
+
+
+class Paces(nn.Module):
+    """The formula several times over, each with a pace of its own."""
+
+    def __init__(self, keeps):
+        super().__init__()
+        self.heads = nn.ModuleList(ExactWriteHead(1, SLOTS, rank=1, keep=k) for k in keeps)
+        self.reader = new_reader(SLOTS * len(keeps), sum(SIZES))
+
+    def forward(self, types, words):
+        return self.reader(torch.cat([kept(h, types) for h in self.heads], -1))
 
 
 class ByNetwork(nn.Module):
@@ -206,16 +219,16 @@ def main():
     rungs |= {f"keep {k}": (lambda k=k: ByStore(keep=k), types) for k in (0.0, 0.3, 0.5, 0.7, 0.8, 0.9, 1.0)}
     rungs |= {"table": (lambda: ByStore(update="table", copies=2), types),
               "table + look": (lambda: ByStore(update="table", copies=2, look=32, look_noise=0.1), types),
-              "any memory": (ByNetwork, types)}
+              "keep 0.5, 0.8, 0.97": (lambda: Paces((0.5, 0.8, 0.97)), types), "any memory": (ByNetwork, types)}
     if args.words:
         rungs["any memory, words"] = (lambda: ByNetwork(words.size(-1)), types)
+    long = (types[part["test"]][..., 1] < NOTHING).sum(1) > 10
     if args.judge:
         torch.manual_seed(0)
         cut = {k: (types[v], words[v], y[v]) for k, v in part.items()}
         model = fit(ByNetwork(), cut["train"], cut["val"])
         with torch.no_grad():
             ce, right = losses(model(*cut["test"][:2]), cut["test"][2])
-        long = (cut["test"][0][..., 1] < NOTHING).sum(1) > 10
         for name, some in (("up to 10 deeds", ~long), ("longer", long)):
             print(f"{name}: ce", [round(x, 3) for x in ce[some].mean(0).tolist()], "right", [round(x, 3) for x in right[some].mean(0).tolist()])
         return torch.save(model.state_dict(), args.judge)
@@ -229,13 +242,14 @@ def main():
             with torch.no_grad():
                 ce, right = losses(model(*cut["test"][:2]), cut["test"][2])
                 seen = losses(model(*cut["val"][:2]), cut["val"][2])[0].mean()
-            got.append({"ce": ce.mean().item(), "ce val": seen.item(), "right": right.mean(0).tolist(),
+            got.append({"ce": ce.mean().item(), "ce long": ce[long].mean().item() if long.any() else 0.0, "ce short": ce[~long].mean().item(),
+                        "ce val": seen.item(), "right": right.mean(0).tolist(),
                         "by stance": [ce[old == i].mean().item() for i in range(3)]})
             best = min(best, (seen.item(), model), key=lambda b: b[0])
         res[name] = got
         mean = lambda k: sum(g[k] for g in got) / len(got)  # noqa: E731
         print(f"{name:18s} ce {mean('ce'):.3f} ({min(g['ce'] for g in got):.3f}-{max(g['ce'] for g in got):.3f})  known sentences "
-              f"{mean('ce val'):.3f}  right", [round(sum(g["right"][i] for g in got) / len(got), 3) for i in range(4)], flush=True)
+              f"{mean('ce val'):.3f}  up to 10 deeds {mean('ce short'):.3f}, more {mean('ce long'):.3f}  right", [round(sum(g["right"][i] for g in got) / len(got), 3) for i in range(4)], flush=True)
         if name == "table + look" and args.save:
             torch.save({"heads": {f"write_head.{k}": v for k, v in best[1].head.state_dict().items() if k.startswith("table_")}},
                        args.save)
