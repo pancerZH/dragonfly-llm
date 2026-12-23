@@ -154,21 +154,31 @@ class CharTok:
     """Stand-in tokenizer for the tiny test model: one id per character, id 0 = padding."""
     pad_token_id = 0
 
+    def __len__(self):
+        return 61
+
     def __call__(self, text, add_special_tokens=True):
         return {"input_ids": [1 + ord(c) % 60 for c in text]}
 
+    def convert_ids_to_tokens(self, ids):
+        chars = {self(c)["input_ids"][0]: c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"}
+        return ["\u0120" if i == self(" ")["input_ids"][0] else chars.get(i, ".") for i in ids]
+
     def decode(self, ids):
-        return "".join(chr(i) for i in ids)
+        return "".join(self.convert_ids_to_tokens(ids)).replace("\u0120", " ")
 
 
 def tiny_pool():
+    from dragonfly.npc.model import word_pieces
     from dragonfly.npc.runtime import NPCPool
 
     agent = tiny_agent(style_layer=1)
     with torch.no_grad():
         agent.v_style.normal_(std=0.5)
         agent.v_concept.mul_(20)
-    return NPCPool(agent.eval(), CharTok())
+    agent._tok = CharTok()
+    agent.key_chain, agent.key_joins = word_pieces(agent._tok, 64)
+    return NPCPool(agent.eval(), agent._tok)
 
 
 def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step():
@@ -654,3 +664,18 @@ def test_lives_of_few_people_ask_for_the_order_of_deeds(monkeypatch):
                 assert s.label == V.KINDS.index(V.attitude(acts[s.name]))
                 asked += acts[s.name].count("kind") >= 2 and s.label != 0
     assert asked > 50
+
+
+def test_a_pool_remembers_the_people_on_its_list_and_restores_whose_place_is_whose(tmp_path):
+    a, b = tiny_pool(), tiny_pool()
+    a.know(["Leo", "Ann Lee"])
+    a.know(["Ann"])
+    a.add("x")
+    a.observe({"x": " Leo hit you."})
+    a.observe({"x": " Bob hit you."})  # not on the list
+    assert a.W["x"].abs().sum(1).nonzero().flatten().tolist() == [0]
+    a.save(tmp_path / "state.pt")
+    b.know(["Ann", "Leo"])
+    b.restore(tmp_path / "state.pt")
+    ask = {"x": (" Leo?", ["y", "n"])}
+    assert a.choose(ask) == b.choose(ask) != b.choose({"x": (" Ann?", ["y", "n"])})

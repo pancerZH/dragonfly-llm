@@ -40,6 +40,7 @@
 | 2.1 空记忆、静息时与底座完全相同 | `test_neutral_state_and_empty_memory_are_identity`（`test_npc.py`） |
 | 2.1、2.3 写入是 $W$ 的仿射变换，与驱力无关 | `test_a_write_is_affine_in_the_memory`，`test_writes_are_affine_in_the_memory_through_the_whole_model` |
 | 2.2 键属于整个词，不论怎么切 | `test_word_codes_are_unrelated_between_words_and_shared_by_pieces_and_spellings_of_one`（`test_npc.py`） |
+| 2.2 名单上的名字各占一行，其余的词没有键；别人的行怎么变，决定都不变 | `test_every_listed_name_has_its_own_row_and_no_other_word_has_any`（`test_npc.py`） |
 | 2.3 一个词在一句话里只写一次 | `test_a_word_said_twice_or_in_pieces_is_written_once`（`test_npc.py`） |
 | 2.4 正反驱力之差严格线性 | `test_opposite_drives_differ_by_an_exactly_linear_term` |
 | 3.1 稳态误差只随人数增长 | `test_crosstalk_grows_with_the_people_known_and_not_with_what_happens` |
@@ -93,6 +94,19 @@
 微调只有 800 步，练得更久也许会好一些；但名单这条路没有代价，不再往下试。（按词取键的 0.388 与上表的 0.00 不矛盾：这里只在不害怕时问，应当打招呼；认错成做过好事的人也会打招呼，所以三分之一左右等于全错。）
 
 **名单管不到的名字**，用真实的分词器检查。登记之后，Miles Gray 与 Anna Gray、Mary Ann Smith 与 Mary Ann Jones 不再共用键；O'Brien 与 O'Neil、Miles O'Brien 与 Anna O'Brien、Jean-Luc 与 Jean-Paul、Anna Lee-Gray 与 Miles Lee-Gray、李雷与李明、王小明与王小红，登记前后都共用 1–2 个键。
+
+**只有名单上的名字有键，每人一行**【真模型】。不用重训，同一个检查点只换键的取法。压力测试（`stress.py`）有两部分：小世界是 3–6 人、200 步、六成闲聊；老村庄是 90 位居民每人 60 件事，再问从没见过的人。三个种子：
+
+| | 老村庄居民，每词一键 → 每人一行 | 老村庄陌生人 | 小世界（自己读） |
+|---|---|---|---|
+| 固定 0.5（发布版） | 0.995 / 0.984 / 0.992 → 0.992 / 0.995 / 0.987 | 0.992 / 0.982 / 0.995 → 1.000 | 相差不超过 0.2 个点 |
+| 可学表，标签保留 0.8 | 0.596 / 0.633 / 0.651 → **0.974** / 0.974 / 0.974 | 0.406 / 0.427 / 0.372 → **1.000** | 相差不超过 0.3 个点 |
+| 可学表，被打两次永不原谅 | 0.826 / 0.685 / 0.682 → 0.698 / 0.638 / 0.643 | 0.792 / 0.573 / 0.625 → **1.000** | 相差不超过 0.2 个点 |
+
+- 记得久的模型在老村庄里分不清人，全是串扰造成的（6.2 的公式），键正交之后消失。
+- 第三行的居民反而变差，不是新键的错。那条规则下 95% 的居民应当"逃跑"，会淡忘的记忆本来就装不下；原来的噪声恰好把答案推向逃跑。
+- 去掉闲聊再问，答案相同的比例为 0.979–0.998；闲聊被写进记忆的占 1.7–2.0%，两种键一样，因为写不写由写头决定。
+- 关掉这个开关，两个检查点的决定、记忆、人生和标签都与改动前逐位相同。
 
 ### 2.3 写入
 

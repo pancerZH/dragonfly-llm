@@ -2,12 +2,13 @@
 milestone 1 models) and its drives; the base and the trained heads are shared, so adding an NPC costs no weights.
 
     pool = NPCPool.load("ckpt/npc-....pt")
+    pool.know(["Sam", "Otto", "Otto Baker"])                           # who can be remembered; more can come at any time
     pool.add("mira")
     pool.observe({"mira": " Sam stole your purse at the market."})   # one event each, any number of NPCs
     pool.set_drives("mira", hunger=0.8)
     pool.choose({"mira": (" Sam walks up to you. You", [" greet", " avoid", " flee"])})
     pool.say("mira", ' Sam walks up to you. You say: "')
-    pool.save("village-state.pt")                                      # memories and drives, not the model
+    pool.save("village-state.pt")                                      # memories, names and drives, not the model
 
 Options are single tokens of the base's vocabulary (with their leading space); `option_ok` checks one.
 """
@@ -37,6 +38,11 @@ class NPCPool:
         return cls(agent, make_tokenizer(agent.cfg))
 
     # -- the cast ------------------------------------------------------------------------------------------
+    def know(self, names):
+        """The characters there are, by every name they go by: each name gets a place of its own in the memories, any other word
+        none. Without a list every word has a random code, and many people blur into each other. Call it before they live."""
+        self.agent.know_names(names)
+
     def add(self, npc):
         self.W[npc] = self.agent.init_W(1, self.dev)[0]
         self.drives[npc] = torch.zeros(self.agent.cfg.state_dim, device=self.dev)
@@ -60,12 +66,15 @@ class NPCPool:
             self.drives[npc][names.index(k)] = float(v)
 
     def save(self, path):
-        torch.save({"W": {k: v.cpu() for k, v in self.W.items()},
+        torch.save({"names": (self.agent.name_words.cpu(), self.agent.name_pairs.cpu()),  # whose is which row of W
+                    "W": {k: v.cpu() for k, v in self.W.items()},
                     "drives": {k: v.cpu() for k, v in self.drives.items()}}, path)
 
     def restore(self, path):
         blob = torch.load(path, map_location=self.dev)
         self.W, self.drives = blob["W"], blob["drives"]
+        if "names" in blob:
+            self.agent.name_words, self.agent.name_pairs = blob["names"]
 
     # -- life ----------------------------------------------------------------------------------------------
     def _encode(self, npcs, texts):

@@ -122,6 +122,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--all_words", action="store_true", help="no list of names: every word reads memory (milestone 1)")
     ap.add_argument("--bank", help="bank.py's file: adds the hearsay and witness tests")
     ap.add_argument("--people", type=int, default=12)
     ap.add_argument("--days", type=int, default=20)
@@ -134,6 +135,8 @@ def main():
     V.set_rule(args.label_rule)
     rng = random.Random(args.seed)
     pool = NPCPool.load(args.ckpt, args.device)
+    if not args.all_words:
+        pool.know(V.everybody())
     people, ticks, acts = make_village(rng, args.people, args.days)
     res = {"ckpt": args.ckpt, "args": vars(args), "life": life(pool, people, ticks, acts)}
     if args.bank:

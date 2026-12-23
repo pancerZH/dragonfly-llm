@@ -46,6 +46,7 @@ class Brain:
         return {"name": self.name, "standin": False, "caps": {c: c in self.caps for c in CAPS}}
 
     def reset(self, npcs):
+        self.pool.know(npcs)  # nobody else lives here
         for n in list(self.pool.W):
             self.pool.remove(n)
         for n in npcs:

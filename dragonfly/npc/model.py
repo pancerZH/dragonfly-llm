@@ -226,11 +226,11 @@ class NPCAgent(nn.Module):
         pairs = {tuple(two) for name in names for two in zip(name.split(), name.split()[1:])}
         if pairs:
             code = self.name_hashes(sorted({w for two in pairs for w in two}))
-            new = torch.stack([self.pair_code(code[a], code[b]) for a, b in pairs])
+            new = torch.tensor([self.pair_code(code[a], code[b]) for a, b in pairs], device=self.name_pairs.device)
             self.name_pairs = torch.cat([self.name_pairs, new]).unique()
         if only:
             known = set(self.name_words.tolist())
-            new = [h for h in dict.fromkeys(int(h) for h in self.name_hashes(names).values()) if h not in known]
+            new = [h for h in dict.fromkeys(self.name_hashes(names).values()) if h not in known]
             self.name_words = torch.cat([self.name_words, torch.tensor(new, dtype=torch.long, device=self.name_words.device)])
             assert len(self.name_words) <= self.cfg.code_dim, "more names than rows of W (code_dim)"
 
@@ -240,8 +240,8 @@ class NPCAgent(nn.Module):
         out = {}
         for size in {len(x) for x in ids.values()}:
             some = [n for n in names if len(ids[n]) == size]
-            out |= zip(some, self.words(torch.tensor([ids[n] for n in some], device=self.name_pairs.device))[:, -1])
-        return out
+            out |= zip(some, self.words(torch.tensor([ids[n] for n in some], device=self.name_pairs.device))[:, -1].tolist())
+        return {n: out[n] for n in names}
 
     @staticmethod
     def pair_code(a, b):

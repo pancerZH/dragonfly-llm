@@ -109,8 +109,8 @@ The trained heads of one seed (1.8 MB) are in the release [npc-m1](../../release
 from dragonfly.npc.runtime import NPCPool
 
 pool = NPCPool.load("ckpt/npc-m1.pt")
+pool.know(["Sam", "Otto Baker"])                                     # everybody who can be remembered, more at any time
 pool.add("mira")
-pool.agent.know_names(["Sam Baker", "Otto Baker"])                    # full names, if the game has any: one key each
 pool.observe({"mira": "Sam stole your purse at the market."})        # one sentence, any number of NPCs at once
 pool.set_drives("mira", hunger=0.8)
 pool.choose({"mira": ("Sam walks up to you. You", [" greet", " avoid", " flee"])})   # -> probabilities
@@ -140,7 +140,7 @@ So the model learned to read what happened and to act on what it holds against s
 
 The stance also carries over to options it never saw in training: asked to lend a horse, an NPC agrees with probability 0.87–0.93 for someone who helped it and 0.05–0.11 for someone who hurt it. For cheats it is weaker and differs from seed to seed (0.33–0.66).
 
-**Limits.** Full names have to be listed with `know_names`; without that, two people with the same surname are taken for one another. Only three kinds of deed are remembered. Options must be single tokens. Free speech (`say`) is experimental and untrained. The training sentences and most test sentences were written and labelled by one chat model, so both lean towards what that model finds clear.
+**Limits.** Characters have to be listed by name (`know`); whoever is not on the list is not remembered. Without any list every word gets a random code, which blurs in big villages and takes two people with the same surname for one another. Only three kinds of deed are remembered. Options must be single tokens. Free speech (`say`) is experimental and untrained. The training sentences and most test sentences were written and labelled by one chat model, so both lean towards what that model finds clear.
 
 **Train and test.** One run takes about 20 minutes and 6 GB of GPU memory; the training sentences are generated once by a local chat server (see the script).
 
