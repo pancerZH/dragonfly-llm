@@ -284,12 +284,15 @@ class NPCAgent(nn.Module):
         a, b, c = self.key_signs
         return a[w % n] * b[w // n % n] * c[w // n**2 % n] * self.cfg.code_dim**-0.5
 
+    def impression(self, uW):
+        """phi: what the numbers kept amount to, as the decisions read them."""
+        return uW + (F.gelu(self.read_a(uW)) - F.gelu(self.read_a.bias)) @ self.read_b
+
     def read_input(self, ids, x0, W, read_keep=None, u=None):
         """The memory read at the input embedding: (x, u, uW). `u`: the keys, where `ids` is only a part of the text."""
         u = self.key(ids) if u is None else u
         uW = torch.bmm(u, W)
-        r = uW + (F.gelu(self.read_a(uW)) - F.gelu(self.read_a.bias)) @ self.read_b
-        read = r @ self.v_concept * self.read_scale
+        read = self.impression(uW) @ self.v_concept * self.read_scale
         if read_keep is not None:
             read = read * read_keep[..., None]
         return x0 + read.to(x0.dtype), u, uW
@@ -313,7 +316,7 @@ class NPCAgent(nn.Module):
         if ctx is None or ctx.get("uW") is None:
             return output
         h = output[0] if isinstance(output, tuple) else output
-        h = h + (ctx["uW"] @ self.v_style * self.read_scale).to(h.dtype)
+        h = h + (self.impression(ctx["uW"]) @ self.v_style * self.read_scale).to(h.dtype)
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
     @torch.no_grad()

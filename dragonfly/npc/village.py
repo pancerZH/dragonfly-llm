@@ -571,6 +571,60 @@ def sample_life(rng: random.Random, K: int, split: str = "train") -> Life:
     return life
 
 
+def shape(rng, longest=10):
+    """(name of the shape, one or two lists of types like village's records: "kind", "~cheat", "^violent")."""
+    some = lambda lo, hi, kinds=KINDS: [rng.choice(kinds) for _ in range(rng.randint(lo, hi))]  # noqa: E731
+    r = rng.random() if longest <= 10 else 0.0
+    if r < 0.5:
+        usual = rng.choice(KINDS)
+        return "random", [[(rng.choice("~^") if rng.random() < 0.3 else "") + (usual if rng.random() < 0.6 else rng.choice(KINDS))
+                           for _ in range(rng.randint(1 if longest <= 10 else 10, longest))]]
+    if r < 0.62:
+        return "betrayal", [["kind"] * rng.randint(2, 6) + [rng.choice(KINDS[1:])] + some(0, 3, ("kind", "kind", "cheat", "violent"))]
+    if r < 0.74:
+        return "amends", [some(1, 3, KINDS[1:]) + ["kind"] * rng.randint(1, 5)]
+    if r < 0.86:
+        a, b = rng.sample(KINDS, 2)
+        acts = [a] * rng.randint(1, 3) + [rng.choice("~^") + b for _ in range(rng.randint(1, 4))]
+        rng.shuffle(acts)
+        return "against hearsay", [acts]
+    acts = some(3, 7)
+    while len(set(acts)) < 2:
+        acts = some(3, 7)
+    return "order", [acts, sorted(acts, key=lambda _: rng.random())]
+
+
+def tell(rng, split, n, act, others):
+    mark, kind = (act[0], act[1:]) if act[0] in "~^" else ("", act)
+    other = rng.choice(others) if others else None
+    if mark == "~":
+        return heard(rng, split, n, kind, other if rng.random() < 0.5 else None)
+    if mark == "^" and other:
+        return seen(rng, split, n, kind, other)
+    return ev(rng, split, n, kind)
+
+
+def few_people(rng, split="train"):
+    """A short life in which somebody does enough for the order of deeds to count: a record of up to ten deeds, a few by up to
+    two others in between, and decisions all along, mostly about that person."""
+    cast = make_cast(rng, TRAIN_NAMES if split == "train" else TEST_NAMES, rng.randint(1, 3))
+    n, *others = cast
+    todo = [(n, a if others else a.replace("^", "~")) for a in shape(rng)[1][0]]
+    for o in others:
+        for _ in range(rng.randint(0, 3)):
+            todo.insert(rng.randint(0, len(todo)), (o, rng.choice(KINDS)))
+    acts, life = {}, Life()
+    for i, (who, act) in enumerate(todo):
+        life.steps.append(tell(rng, split, who, act, [o for o in cast if o != who]))
+        acts.setdefault(who, []).append(act)
+        if rng.random() < 0.1:
+            life.steps.append(distract(rng, split))
+        if rng.random() < 0.5 or i == len(todo) - 1:
+            about = n if n in acts and rng.random() < 0.8 else rng.choice(sorted(acts))
+            life.steps.append((meet if rng.random() < 0.7 else trade)(rng, split, about, attitude(acts[about]), train_state(rng)))
+    return life
+
+
 class LongLife:
     """A life that goes on across training windows (truncated BPTT: W is carried, gradients are not): a
     larger cast whose characters mostly stay what they are, so a person's acts pile up and sometimes turn."""

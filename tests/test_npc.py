@@ -632,3 +632,25 @@ def test_a_judged_history_is_a_life_that_ends_with_soft_questions(tmp_path):
     (life, lines), = lives_of([tmp_path / "a.json"], "train")
     assert [s.record for s in life.steps[:2]] == ["kind", ""] and len(life.steps) == 6 and lines == [(" Sam. You", " smile.", (0, 0, 0))]
     assert life.steps[2].soft == (0.5, 0.5, 0.0) and life.steps[4].soft == (0.0, 1.0) and life.steps[4].label == 1
+
+
+def test_lives_of_few_people_ask_for_the_order_of_deeds(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    for name in ("LABEL_DECAY", "VIOLENT_WEIGHT", "MIXED_MARGIN", "GRUDGE", "BETRAYAL"):
+        monkeypatch.setattr(V, name, getattr(V, name))  # put back afterwards
+    monkeypatch.setattr(V, "HEARSAY_TEXTS", {"train": {k: [f" Mara says Sam is {k}.", f" Sam is {k}."] for k in V.KINDS}})
+    monkeypatch.setattr(V, "WITNESS_TEXTS", {"train": {k: [f" Sam is {k} to Mara."] for k in V.KINDS}})
+    V.set_rule("0.5,2,0.5,0,3")
+    rng, asked = random.Random(0), 0
+    for _ in range(300):
+        acts = {}
+        for s in V.few_people(rng).steps:
+            if s.record:
+                acts.setdefault(s.name, []).append(s.record)
+            elif s.kind == "meet":
+                assert s.label == V.KINDS.index(V.attitude(acts[s.name]))
+                asked += acts[s.name].count("kind") >= 2 and s.label != 0
+    assert asked > 50

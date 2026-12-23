@@ -277,6 +277,8 @@ def main():
                                               "(bank.py), and the shares of the events that are such")
     g.add_argument("--reworded", default="", help="FILE,SHARE: tell that share of the plain deeds in the words of a "
                                                   "paraphrase.py --make --split train file")
+    g.add_argument("--few", type=int, default=0, help="that many of the short lives are about few people with many deeds "
+                                                      "(village.few_people): needed for labels that ask for the order of deeds")
     g.add_argument("--opinions", default="", help="SHARE,FILE,...: that share of the short lives are histories a big model judged "
                                                   "(opinions.py), with its answers as labels")
     g.add_argument("--debt", default="", help="N,FILE: that many of the short lives end with a claim, half of them by someone you owe "
@@ -373,7 +375,7 @@ def main():
             lives, items = [pool["lives"][i] for i in pick], [pool["items"][i] for i in pick]
         else:
             pick = rng.sample(judged, n_judged) if judged else []
-            lives = [life for life, _ in pick] + rng.sample(owing, n_owing)
+            lives = [life for life, _ in pick] + rng.sample(owing, n_owing) + [world.few_people(rng) for _ in range(args.few)]
             lives += [world.sample_life(rng, args.k_steps, "train") for _ in range(n_short - len(lives))]
             items = [rng.choice(said) if said else None for _, said in pick] + [None] * (n_short - len(pick))
         if lp:

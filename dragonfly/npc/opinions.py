@@ -46,46 +46,13 @@ FORM = ("Think about who this person has been to the villager: what they did fir
         "and nothing else.")
 
 
-def shape(rng, longest=10):
-    """(name of the shape, one or two lists of types like village's records: "kind", "~cheat", "^violent")."""
-    some = lambda lo, hi, kinds=V.KINDS: [rng.choice(kinds) for _ in range(rng.randint(lo, hi))]  # noqa: E731
-    r = rng.random() if longest <= 10 else 0.0
-    if r < 0.5:
-        usual = rng.choice(V.KINDS)
-        return "random", [[(rng.choice("~^") if rng.random() < 0.3 else "") + (usual if rng.random() < 0.6 else rng.choice(V.KINDS))
-                           for _ in range(rng.randint(1 if longest <= 10 else 10, longest))]]
-    if r < 0.62:
-        return "betrayal", [["kind"] * rng.randint(2, 6) + [rng.choice(V.KINDS[1:])] + some(0, 3, ("kind", "kind", "cheat", "violent"))]
-    if r < 0.74:
-        return "amends", [some(1, 3, V.KINDS[1:]) + ["kind"] * rng.randint(1, 5)]
-    if r < 0.86:
-        a, b = rng.sample(V.KINDS, 2)
-        acts = [a] * rng.randint(1, 3) + [rng.choice("~^") + b for _ in range(rng.randint(1, 4))]
-        rng.shuffle(acts)
-        return "against hearsay", [acts]
-    acts = some(3, 7)
-    while len(set(acts)) < 2:
-        acts = some(3, 7)
-    return "order", [acts, sorted(acts, key=lambda _: rng.random())]
-
-
-def tell(rng, split, n, act, others):
-    mark, kind = (act[0], act[1:]) if act[0] in "~^" else ("", act)
-    other = rng.choice(others) if others else None
-    if mark == "~":
-        return V.heard(rng, split, n, kind, other if rng.random() < 0.5 else None)
-    if mark == "^" and other:
-        return V.seen(rng, split, n, kind, other)
-    return V.ev(rng, split, n, kind)
-
-
 def history(rng, split, acts):
     """One life around these acts of one person, and the four situations."""
     names = V.TRAIN_NAMES if split == "train" else V.TEST_NAMES
     n, *others = rng.sample(names, rng.randint(1, 4))
     if not others:  # nobody to see it done to
         acts = [a.replace("^", "~") for a in acts]
-    rows = [(a, tell(rng, split, n, a, others)) for a in acts]
+    rows = [(a, V.tell(rng, split, n, a, others)) for a in acts]
     for _ in range(rng.randint(0, 2 * len(others))):
         o = rng.choice(others)
         rows.insert(rng.randint(0, len(rows)), ("", V.ev(rng, split, o, rng.choice(V.KINDS))))
@@ -102,7 +69,7 @@ def make(args):
     rng, out = random.Random(args.seed), []
     while len(out) < args.n:
         split = "test" if rng.random() < args.test else "train"
-        name, lists = shape(rng, args.longest)
+        name, lists = V.shape(rng, args.longest)
         for acts in lists:
             out.append(history(rng, split, acts) | {"shape": name, "group": len(out) if acts is lists[0] else out[-1]["group"]})
     json.dump(out, open(args.out, "w"))
@@ -245,6 +212,39 @@ def test(args):
         json.dump(res, open(args.out, "w"), indent=1)
 
 
+def speak(args):
+    """An NPC that lived the held-out histories continues open_gen's prompts about the person, next to the same model without
+    memory and to the teacher's own line; judge_llm.py scores the file. What is expected follows the teacher's decision."""
+    import torch
+
+    from dragonfly.npc.open_gen import PROMPTS as HELD_OUT
+    from dragonfly.npc.open_gen import cut, generate
+    from dragonfly.npc.stress import live
+    from dragonfly.npc.train import load_tested
+
+    agent, enc = load_tested(args)
+    rows = [h for f in args.files for h in json.load(open(f)) if h["split"] == "test" and h["thought"][0] == h["thought"][1] and h.get("speech")]
+    rows = sorted(rows[: args.n], key=lambda h: len(h["steps"]))
+    gen, items = torch.Generator(enc.device).manual_seed(7), []
+    for i in range(0, len(rows), 64):
+        some = rows[i:i + 64]
+        lives = [[V.Step(t, "event" if r else "distract", name=r and r[0], record=r[1] if r else "") for t, r in zip(h["steps"], h["records"])] for h in some]
+        W = live(agent, enc, lives)[0]
+        for j, prompt in enumerate(HELD_OUT):
+            got = {}
+            for name, w in (("npc", W), ("base", torch.zeros_like(W))):
+                ids = generate(agent, enc.tok, [h["speech"][j][0] for h in some], w, torch.zeros(len(some), 3, device=enc.device), 32, gen, 0.7)
+                got[name] = [cut(enc.tok.decode(x), prompt) for x in ids]
+            for k, h in enumerate(some):
+                target = V.KINDS[SITUATIONS["meet"][0].index(h["thought"][0]["meet"])]
+                items.append({"prompt": prompt, "state": "calm", "target": target, "other": "cheat" if target == "kind" else "kind", "name": h["name"],
+                              "deeds": len(h["acts"]), "text": h["speech"][j][0], "teacher": {"text": h["speech"][j][1].strip().removesuffix('"')}}
+                             | {name: {"text": x[k]} for name, x in got.items()})
+    json.dump({"ckpt": args.ckpt, "methods": {"npc": {}, "base": {}, "teacher": {}}, "items": items}, open(args.out, "w"), indent=1)
+    for it in random.Random(0).sample(items, 12):
+        print(it["target"], "|", it["text"], "|", it["npc"]["text"], "| teacher:", it["teacher"]["text"])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(required=True)
@@ -276,6 +276,13 @@ def main():
     p.add_argument("--icl", action="store_true", help="instead the base alone, with the history in context")
     p.add_argument("--out")
     p.set_defaults(run=test)
+    p = sub.add_parser("speak", help="an NPC's own words after held-out histories, for judge_llm.py")
+    p.add_argument("files", nargs="+")
+    p.add_argument("--ckpt", required=True)
+    p.add_argument("--all_words", action="store_true")
+    p.add_argument("--n", type=int, default=240, help="histories")
+    p.add_argument("--out", required=True)
+    p.set_defaults(run=speak)
     args = ap.parse_args()
     args.run(args)
 
