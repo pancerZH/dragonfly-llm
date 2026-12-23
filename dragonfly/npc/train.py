@@ -193,8 +193,8 @@ def main():
     g.add_argument("--read_hidden", type=int, default=64)
     g.add_argument("--update", default="fixed", choices=("fixed", "table"), help="how memory changes: the formula, or a trained "
                                                                                "table (store.py)")
-    g.add_argument("--keep", type=float, help="what the formula keeps, and where the table starts (default: the labels' own "
-                                              "LABEL_DECAY for the formula, 0.5 for the table)")
+    g.add_argument("--copies", type=int, default=1, help="paces of forgetting in the table (concept_dim: 6 for each, and the free rest)")
+    g.add_argument("--keep", type=float, help="what the formula keeps (default: the labels' own LABEL_DECAY)")
     g.add_argument("--no_bos", action="store_true", help="the base has no start token")
     g.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer")
     g = ap.add_argument_group("optimisation")
@@ -255,7 +255,7 @@ def main():
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     bos=not args.no_bos, code_dim=args.code_dim, gate_rank=args.gate_rank, read_hidden=args.read_hidden,
-                    update=args.update, keep=args.keep or (world.LABEL_DECAY if args.update == "fixed" else 0.5),
+                    update=args.update, copies=args.copies, keep=args.keep or world.LABEL_DECAY,
                     heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
     agent = NPCAgent(cfg).to(dev)
     if args.init:
@@ -344,6 +344,9 @@ def main():
                    "read": [round(x, 3) for x in read.tolist()],  # per lived sentence: whose name, what source, what kind
                    "kl": round(float(kl), 4), "distill": round(float(dist.detach()), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
+            if table:  # per copy: what a deed / a rumour / something seen leaves of the deeds, and of the second-hand news
+                row["keeps"] = [[[round(x, 2) for x in c] for c in s] for s in agent.write_head.table_keep.sigmoid().tolist()]
+                row["heard"] = [round(x, 2) for x in agent.write_head.table_heard.exp().tolist()]
             log.append(row)
             print(json.dumps(row), flush=True)
         if args.save_every and it and it % args.save_every == 0:

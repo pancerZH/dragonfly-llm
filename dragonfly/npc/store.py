@@ -20,9 +20,11 @@ A sentence is written in full or not at all, so small talk taken for a deed cost
 lead (in logits) that some kind needs over "nothing" before anything is written.
 `keep`, `heard` and `caution` are plain numbers, to be set by whoever runs the NPCs.
 
-With `update = "table"` the formula is learned instead (docs/math-model.md 6): what a sentence of each of the nine types
-(source x kind) adds to every number and how much of it stays is a trained table. It starts with every type halving
-everything, rumours included, so nothing of the rule is given but the slots.
+With `update = "table"` how long things are kept is learned instead (docs/math-model.md 6). The six slots stay and come in
+`copies`, each with its own pace. Trained are, per copy, what a sentence of each source leaves of `own` and of `second`, and
+the size of hearsay next to something seen. At the start no source is special: all leave START[copy] of everything. The size
+of a write is not trained, as the read divides it out, and the kinds share their keeps: the gradient that comes back through
+the LM is noisy, and a table with a number for everything lost its slots in it.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ SOURCES = ("own", "heard", "seen")
 KINDS = ("kind", "cheat", "violent")  # village.KINDS; the fourth answer is "nothing"
 NOTHING = len(KINDS)
 SLOTS = 2 * len(KINDS)
+START = {1: (0.5,), 2: (0.5, 0.9), 3: (0.3, 0.7, 0.95)}  # what the copies keep before training
 
 
 def record_type(record):
@@ -46,9 +49,9 @@ def record_type(record):
 
 class ExactWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, rank: int = 64, keep: float = 0.5, heard: float = 5 / 7,
-                 skip: int = 0, caution: float = 2.0, update: str = "fixed"):
+                 skip: int = 0, caution: float = 2.0, update: str = "fixed", copies: int = 1):
         super().__init__()
-        assert concept_dim >= SLOTS
+        assert concept_dim >= SLOTS * copies and (copies == 1 or update == "table")
         self.d_model, self.rank, self.keep, self.heard = d_model, rank, keep, heard
         self.caution = caution
         self.skip = skip  # tokens at the front that are no words (the start token)
@@ -58,13 +61,13 @@ class ExactWriteHead(nn.Module):
         self.pool = nn.Linear(d_model, 1, bias=False)
         self.source = nn.Linear(2 * d_model, len(SOURCES))
         self.kind = nn.Linear(2 * d_model, len(KINDS) + 1)
-        self.free = nn.Linear(2 * d_model, concept_dim - SLOTS)
+        self.free = nn.Linear(2 * d_model, concept_dim - SLOTS * copies)
         assert update in ("fixed", "table")
-        self.update = update
+        self.update, self.copies = update, copies
         if update == "table":
-            slot = torch.arange(len(KINDS)).repeat(len(SOURCES)) + len(KINDS) * (torch.arange(9) >= len(KINDS))
-            self.table_add = nn.Parameter(F.one_hot(slot, concept_dim).float())  # (source x kind, numbers kept)
-            self.table_keep = nn.Parameter(torch.full((9, concept_dim), keep).logit())
+            start = torch.tensor(START[copies]).logit()
+            self.table_keep = nn.Parameter(start[:, None].repeat(len(SOURCES), 1, 2))  # (source, copy, own | second), logits
+            self.table_heard = nn.Parameter(torch.zeros(copies))  # log size
         nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
         for p in (self.gate_tok.weight, self.point_k.weight, self.pool.weight, self.point_q.bias):
             nn.init.zeros_(p)
@@ -87,11 +90,13 @@ class ExactWriteHead(nn.Module):
     def change(self, source, kind, free):
         """What one sentence adds and how much of the old it takes away, per number kept: (B, k) each."""
         second, some = source > 0, kind < NOTHING
-        if self.update == "table":
-            c = source * len(KINDS) + kind.clamp_max(NOTHING - 1)
-            add = self.table_add[c] + F.pad(free, (SLOTS, 0))
-            return add * some[:, None], torch.sigmoid(-self.table_keep[c]) * some[:, None]
         slot = kind.clamp_max(NOTHING - 1) + len(KINDS) * second
+        if self.update == "table":
+            size = torch.where((source == SOURCES.index("heard"))[:, None], self.table_heard.exp(), 1.0)  # (B, copies)
+            add = torch.cat([(F.one_hot(slot, SLOTS)[:, None] * size[..., None]).flatten(1), free], -1)
+            forget = torch.sigmoid(-self.table_keep[source]).repeat_interleave(len(KINDS), -1).flatten(1)
+            forget = F.pad(forget, (0, free.size(1)), value=1.0 - self.keep)
+            return add * some[:, None], forget * some[:, None]
         size = torch.where(source == SOURCES.index("heard"), self.heard, 1.0)
         add = torch.cat([F.one_hot(slot, SLOTS) * size[:, None], free], -1)
         forget = torch.full_like(add, 1.0 - self.keep)

@@ -428,21 +428,22 @@ def test_type_loss_teaches_name_source_and_kind():
         assert type_loss(wrong, b, doer).argmax() == i and type_loss(wrong, b, doer)[i] > 4
 
 
-def test_a_table_can_be_the_formula_and_starts_with_everything_halved():
-    from dragonfly.npc.store import ExactWriteHead
+def test_every_copy_of_a_table_can_be_the_formula_and_no_source_is_special_at_the_start():
+    from dragonfly.npc.store import START, ExactWriteHead
 
-    fixed, table = ExactWriteHead(32, 8, keep=0.8), ExactWriteHead(32, 8, update="table")
+    fixed, table = ExactWriteHead(32, 8, keep=0.8), ExactWriteHead(32, 14, keep=0.8, update="table", copies=2)
     types = torch.tensor([[s, k] for s in range(3) for k in range(4)])  # 3 = nothing
-    free = torch.randn(12, 2)
+    free, some = torch.randn(12, 2), types[:, 1] < 3
     add, forget = table.change(*types.unbind(-1), free)
-    some = types[:, 1] < 3
-    assert torch.allclose(forget[some], torch.tensor(0.5)) and add[~some].abs().sum() + forget[~some].abs().sum() == 0
-    want = fixed.change(*types.unbind(-1), 0 * free)
+    assert add.shape == forget.shape == (12, 14) and add[~some].abs().sum() + forget[~some].abs().sum() == 0
+    for c, keep in enumerate(START[2]):
+        assert torch.allclose(1 - forget[some][:, 6 * c:6 * c + 6], torch.tensor(keep))
     with torch.no_grad():
-        table.table_add.copy_(want[0][some])
-        table.table_keep.copy_((1 - want[1][some]).logit(1e-6))
-    for a, b in zip(fixed.change(*types.unbind(-1), free), table.change(*types.unbind(-1), free)):
-        assert torch.allclose(a, b, atol=1e-5)
+        table.table_keep.copy_(torch.tensor([[0.8, 0.8], [1.0, 0.8], [1.0, 0.8]])[:, None].logit(1e-6))  # a rumour never fades a deed
+        table.table_heard.fill_(5 / 7).log_()
+    add, forget = table.change(*types.unbind(-1), free)
+    for want, got in zip(fixed.change(*types.unbind(-1), free), (add, forget)):
+        assert torch.allclose(want, got[:, 6:], atol=1e-5) and torch.allclose(want[:, :6], got[:, :6], atol=1e-5)
 
 
 def test_a_grudge_is_for_ever_and_only_about_what_was_done_to_you(monkeypatch):
@@ -531,11 +532,11 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     lives = [V.sample_life(rng, 6) for _ in range(4)]
     enc, got = Encoder(Tok(), "cpu", V.CANDS), []
     for fast in (False, True):
-        agent = tiny_agent(update=update)
+        agent = tiny_agent(update=update, **({"copies": 2, "concept_dim": 14} if update == "table" else {}))
         with torch.no_grad():
             agent.v_concept.mul_(20)
             agent.write_head.gate_tok.weight.normal_(std=0.3, generator=torch.Generator().manual_seed(1))
-        W0 = torch.randn(4, 64, 8, generator=torch.Generator().manual_seed(2)) * 0.1
+        W0 = torch.randn(4, 64, agent.cfg.concept_dim, generator=torch.Generator().manual_seed(2)) * 0.1
         out, W, *_ = (train_pass(agent, enc, lives, W0) if fast else run_lives(agent, enc, lives, W=W0, grad=True, taught=True))
         ce, n = 0.0, 0
         for logits, b, *_ in out:
@@ -546,7 +547,7 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     (n0, ce0, Wa, ga), (n1, ce1, Wb, gb) = got
     assert n0 == n1 > 5 and torch.allclose(ce0, ce1, rtol=1e-4) and torch.allclose(Wa, Wb, atol=1e-5)
     assert ga.keys() == gb.keys() and {"v_concept", "write_head.gate_tok.weight", "state_matrix.L"} <= ga.keys()
-    assert (update == "table") == ({"write_head.table_keep", "write_head.table_add"} <= ga.keys())
+    assert (update == "table") == (("write_head.table_keep" in ga))
     for k in ga:
         assert torch.allclose(ga[k], gb[k], rtol=1e-2, atol=1e-4), k
 

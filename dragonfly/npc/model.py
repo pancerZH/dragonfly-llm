@@ -52,7 +52,8 @@ class NPCConfig:
     keep: float = 0.5  # store.py: what is left of an older deed after a new one
     heard: float = 5 / 7  # store.py: size of hearsay next to something seen
     caution: float = 2.0  # store.py: how clearly a sentence must be more than small talk to be written (logits)
-    update: str = "fixed"  # store.py: "fixed" = the formula, "table" = what each type of sentence adds and keeps is trained
+    update: str = "fixed"  # store.py: "fixed" = the formula, "table" = how long things are kept is trained
+    copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest
 
 
 class NormedStateMatrix(nn.Module):
@@ -155,7 +156,7 @@ class NPCAgent(nn.Module):
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
         self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.keep, cfg.heard, skip=int(cfg.bos),
-                                         caution=cfg.caution, update=cfg.update)
+                                         caution=cfg.caution, update=cfg.update, copies=cfg.copies)
         self.read_a = nn.Linear(cfg.concept_dim, cfg.read_hidden)
         self.read_b = nn.Parameter(torch.zeros(cfg.read_hidden, cfg.concept_dim))
         self.state_matrix = NormedStateMatrix(
