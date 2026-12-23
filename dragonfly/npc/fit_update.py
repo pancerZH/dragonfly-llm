@@ -1,4 +1,4 @@
-"""Fit how memory changes without the LM, in a minute on the CPU: the store's own update (store.py) on the types of deeds
+"""Fit how memory changes without the LM, in minutes on the CPU: the store's own update (store.py) on the types of deeds
 alone, with a small network that answers from the numbers kept.
 
     uv run --group llm python -m dragonfly.npc.fit_update --label_rule 0.5,2,0.5,0,3 --look 32 --out ckpt/update-betrayal.pt
@@ -76,19 +76,29 @@ def main():
     ap.add_argument("--label_rule", required=True)
     ap.add_argument("--copies", type=int, default=2)
     ap.add_argument("--look", type=int, default=0)
-    ap.add_argument("--look_noise", type=float, default=0.1)
+    ap.add_argument("--look_noise", type=float, default=0.0, help="noise on what it sees, if names do not have rows of their own")
+    ap.add_argument("--tries", type=int, default=6, help="starts, some get stuck: the best on histories of its own is kept")
     ap.add_argument("--n", type=int, default=100000, help="histories to learn from")
     ap.add_argument("--steps", type=int, default=4000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out")
     args = ap.parse_args()
-    torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    head = ExactWriteHead(1, SLOTS * args.copies, rank=1, update="table", copies=args.copies, look=args.look,
-                          look_noise=args.look_noise)
-    reader = new_reader(SLOTS * args.copies, 3)
     lists = [random_acts(rng) for _ in range(args.n)]
-    fit(head, reader, lists, labels(lists, args.label_rule), args.steps, seed=args.seed)
+    target, check = labels(lists, args.label_rule), [random_acts(rng) for _ in range(20000)]
+    check, right, best = tensors(check), labels(check, args.label_rule), None
+    for i in range(args.tries):
+        torch.manual_seed(100 * args.seed + i)
+        head = ExactWriteHead(1, SLOTS * args.copies, rank=1, update="table", copies=args.copies, look=args.look,
+                              look_noise=args.look_noise)
+        reader = new_reader(SLOTS * args.copies, 3)
+        fit(head, reader, lists, target, args.steps, seed=100 * args.seed + i)
+        with torch.no_grad():
+            loss = float(F.cross_entropy(reader(kept(head, check)), right))
+        print(f"start {i}: loss {loss:.4f}", flush=True)
+        if best is None or loss < best[0]:
+            best = loss, head, reader
+    _, head, reader = best
     rng = random.Random(99)
     lists = [random_acts(rng) for _ in range(20000)]
     label, old = labels(lists, args.label_rule), labels(lists, MILESTONE)
