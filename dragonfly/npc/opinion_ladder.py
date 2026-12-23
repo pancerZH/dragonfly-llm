@@ -15,6 +15,9 @@ Held-out people and sentences. `itself`: how often the teacher's two answers are
 sentences wants a GPU.
 
     uv run --group llm python -m dragonfly.npc.opinion_ladder data/npc/opinions-[ab][0-9].json --out runs/npc/teacher/ladder.json
+    uv run --group llm python -m dragonfly.npc.opinion_ladder data/npc/opinions-*[0-9g].json --judge ckpt/judge-teacher.pt
+
+`--judge` only fits the network of "any memory" and saves it: train.py --judge labels the village's own decisions with it.
 """
 
 from __future__ import annotations
@@ -83,6 +86,27 @@ class ByNetwork(nn.Module):
             x = torch.cat([x, self.words(F.dropout(words, 0.3, self.training))], -1)
         last = (kind < NOTHING).sum(1) - 1
         return self.reader(self.net(x)[0][torch.arange(len(x)), last])
+
+
+class Judge:
+    """What the teacher would do about somebody with this record, for any record: ByNetwork, on the last deeds."""
+
+    LATEST = 40
+
+    def __init__(self, path):
+        self.net = ByNetwork()
+        self.net.load_state_dict(torch.load(path, weights_only=True))
+        self.net.eval()
+        self.known = {}
+
+    @torch.no_grad()
+    def __call__(self, acts):
+        """{situation: the probability of each option}"""
+        acts = tuple(acts[-self.LATEST:])
+        if acts not in self.known:
+            z = self.net(tensors([acts]), None)[0].split(SIZES)
+            self.known[acts] = {k: tuple(x.softmax(-1).tolist()) for k, x in zip(SITUATIONS, z)}
+        return self.known[acts]
 
 
 class ByTable(nn.Module):
@@ -160,6 +184,7 @@ def main():
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--words", action="store_true", help="also the rung that reads the sentences (loads the base)")
     ap.add_argument("--save", help="file for the best table + look, as train.py --init takes it")
+    ap.add_argument("--judge", help="only fit the network that answers like the teacher, and save it here")
     ap.add_argument("--out")
     args = ap.parse_args()
     rows = load(args.files)
@@ -184,6 +209,16 @@ def main():
               "any memory": (ByNetwork, types)}
     if args.words:
         rungs["any memory, words"] = (lambda: ByNetwork(words.size(-1)), types)
+    if args.judge:
+        torch.manual_seed(0)
+        cut = {k: (types[v], words[v], y[v]) for k, v in part.items()}
+        model = fit(ByNetwork(), cut["train"], cut["val"])
+        with torch.no_grad():
+            ce, right = losses(model(*cut["test"][:2]), cut["test"][2])
+        long = (cut["test"][0][..., 1] < NOTHING).sum(1) > 10
+        for name, some in (("up to 10 deeds", ~long), ("longer", long)):
+            print(f"{name}: ce", [round(x, 3) for x in ce[some].mean(0).tolist()], "right", [round(x, 3) for x in right[some].mean(0).tolist()])
+        return torch.save(model.state_dict(), args.judge)
     res = {"itself": same[part["test"]].mean(0).tolist()}
     for name, (new, x) in rungs.items():
         got, best = [], (math.inf, None)

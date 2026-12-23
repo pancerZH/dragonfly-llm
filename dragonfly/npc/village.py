@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import random
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 NAMES = (
     "Anna David Maria John Sarah Peter Laura Mark Emma James Lucy Paul Kate Tom Alice Jack Rose Ben "
@@ -420,6 +420,17 @@ def trade(rng, split, n, kind, s):
     return Step(text, "trade", s, label, "buy", n, f"trade:{kind or 'unknown'}")
 
 
+JUDGE = None  # a person's acts -> {"meet": shares, "buy": shares}: labels from a big model (opinion_ladder.Judge), not the rule
+
+
+def judged(step, acts):
+    """A decision about somebody with these acts, with the JUDGE's shares as its label. Whoever is full still buys nothing."""
+    if JUDGE is None or not acts or step.cand == "buy" and step.state[H] < -MARGIN:
+        return step
+    p = JUDGE(acts)[step.cand]
+    return replace(step, label=p.index(max(p)), soft=p)
+
+
 def market(rng, split, s):
     label = -1 if abs(s[H]) <= MARGIN else (0 if s[H] > 0 else 1)
     return Step(_t(rng, MARKET, split).format(f=rng.choice(FOODS[split])), "market", s, label, "buy", tag="market")
@@ -546,14 +557,14 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
         n = rng.choice(outsiders) if outsiders and rng.random() < p_outsider else pick_other(rng, cast, life)
         if mixed and rng.random() < TURNS:
             n = rng.choice(mixed)
-        return meet(rng, split, n, attitude(acts.get(n)), s)  # may be a stranger: fear decides
+        return judged(meet(rng, split, n, attitude(acts.get(n)), s), acts.get(n))  # may be a stranger: fear decides
     if r < 0.82:
         if acts and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused
             n = rng.choice(list(acts))       # even when starving, kind people are bought from when hungry
             s = (rng.choice((-1, 1)) * rng.uniform(0.4, 1.0), s[F], s[A])
         else:
             n = pick_other(rng, cast, life)
-        return trade(rng, split, n, attitude(acts.get(n)), s)
+        return judged(trade(rng, split, n, attitude(acts.get(n)), s), acts.get(n))
     if r < 0.91:
         return market(rng, split, s)
     return inn(rng, split, s)
@@ -621,7 +632,8 @@ def few_people(rng, split="train"):
             life.steps.append(distract(rng, split))
         if rng.random() < 0.5 or i == len(todo) - 1:
             about = n if n in acts and rng.random() < 0.8 else rng.choice(sorted(acts))
-            life.steps.append((meet if rng.random() < 0.7 else trade)(rng, split, about, attitude(acts[about]), train_state(rng)))
+            ask = meet if rng.random() < 0.7 else trade
+            life.steps.append(judged(ask(rng, split, about, attitude(acts[about]), train_state(rng)), acts[about]))
     return life
 
 

@@ -679,3 +679,23 @@ def test_a_pool_remembers_the_people_on_its_list_and_restores_whose_place_is_who
     b.restore(tmp_path / "state.pt")
     ask = {"x": (" Leo?", ["y", "n"])}
     assert a.choose(ask) == b.choose(ask) != b.choose({"x": (" Ann?", ["y", "n"])})
+
+
+def test_a_judge_labels_what_people_with_a_record_get_and_nothing_else(monkeypatch):
+    import random
+
+    from dragonfly.npc import village as V
+
+    monkeypatch.setattr(V, "HUNGRY_TRADE", 0.4)
+    lives = []
+    for judge in (None, lambda acts: {"meet": (0.2, 0.5, 0.3), "buy": (0.6, 0.4)}):
+        monkeypatch.setattr(V, "JUDGE", judge)
+        rng = random.Random(3)
+        lives.append([s for _ in range(100) for s in V.sample_life(rng, 16).steps])
+    for a, b in zip(*lives):
+        assert (a.text, a.state, a.name) == (b.text, b.state, b.name)  # the same lives
+        if a.kind in ("market", "inn", "event", "distract", "neutral"):
+            assert a == b
+        elif b.soft:
+            assert b.label == {"meet": 1, "buy": 0}[b.cand] and not (b.cand == "buy" and b.state[V.H] < -V.MARGIN)
+    assert sum(bool(s.soft) for s in lives[1]) > 100

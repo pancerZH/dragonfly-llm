@@ -281,6 +281,8 @@ def main():
                                                       "(village.few_people): needed for labels that ask for the order of deeds")
     g.add_argument("--opinions", default="", help="SHARE,FILE,...: that share of the short lives are histories a big model judged "
                                                   "(opinions.py), with its answers as labels")
+    g.add_argument("--judge", help="opinion_ladder.py --judge's file: the village's own decisions about people get the labels a big "
+                                   "model would give, too, not the rule's")
     g.add_argument("--debt", default="", help="N,FILE: that many of the short lives end with a claim, half of them by someone you owe "
                                               "(debt.py)")
     g.add_argument("--debt_named", type=float, default=0.0, help="weight of telling the first free number what a debt is: the ceiling")
@@ -346,6 +348,10 @@ def main():
     )
     pool = torch.load(args.seq_distill, weights_only=False) if args.seq_distill else None
     judged, n_judged, owing, n_owing = [], 0, [], 0
+    if args.judge:
+        from dragonfly.npc.opinion_ladder import Judge
+
+        world.JUDGE = Judge(args.judge)
     if args.debt:
         from dragonfly.npc.debt import lives_of as debt_lives
 
