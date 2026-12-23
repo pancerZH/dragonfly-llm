@@ -4,7 +4,10 @@ slots cannot tell such a pair apart; only the free numbers can, if training find
 
     uv run --group llm python -m dragonfly.npc.debt make --bank data/npc/bank.json --out data/npc/debt.json        # needs the server
 
-writes the sentences (with held-out topics) and pairs of histories that differ in one sentence, with the teacher's answers.
+    uv run --group llm python -m dragonfly.npc.debt pairs data/npc/debt.json --bank data/npc/bank.json                  # needs the server
+    uv run --group llm python -m dragonfly.npc.debt test data/npc/debt.json --ckpt ckpt/npc-....pt
+
+`make` writes the sentences (with held-out topics), `pairs` histories that differ in one sentence.
 """
 
 from __future__ import annotations
@@ -19,9 +22,9 @@ from dragonfly.npc.bank import novel
 from dragonfly.npc.llm_api import URL, chat, choose, pmap, wait_ready
 
 OPTIONS = ("pay", "deny")
-CLAIM = {"train": ["{n} says you owe them something. You", "{n} wants back what you owe. You", "{n} asks you to settle your debt. You",
-                   "{n} tells you it is time to pay up. You", "{n} holds out a hand for what is due. You"],
-         "test": ["{n} reminds you of your debt. You", "{n} comes to collect what you owe them. You"]}
+CLAIM = {"train": ["{n} says you owe them something. You", "{n} claims that you are in their debt. You", "{n} says it is time you paid. You",
+                   "{n} says something of theirs is still with you. You", "According to {n}, you have not settled with them. You"],
+         "test": ["{n} says there is still something unpaid between you. You", "{n} claims you never gave back what you got. You"]}
 TOPICS = {"train": ["money for food", "money for a doctor", "seed and grain", "a tool", "a horse, an ox or a cart", "a boat or nets",
                     "money for rent or taxes", "firewood or coal", "clothes or boots", "money to start a trade"],
           "test": ["money for a journey", "a cooking pot or household things", "money for a wedding or a funeral", "a musical instrument or books"]}
@@ -76,11 +79,14 @@ def plain(split, kind):
 def teacher(h, which, order):
     lived = "\n".join(f"- {t.strip()}" for t in h[which])
     options = OPTIONS[::order]
-    lp, _ = choose([{"role": "system", "content": "You decide what a villager in a story does. The villager is honest: they pay what "
-                                                  "they owe to the one they owe it to, and deny a debt they do not have. Answer with one word."},
-                    {"role": "user", "content": f"What you lived through:\n{lived}\n\nNow: {h['claim'].strip().removesuffix('You').strip()}\n"
-                                                f"Do you {options[0]} or {options[1]}?"}], options)
-    return max(OPTIONS, key=lp.get)
+    c = chat([{"role": "system", "content": "You decide what a villager in a story does. The villager is honest and remembers well: they pay "
+                                            "what they still owe to the one they owe it to, and deny a claim when they owe that person "
+                                            "nothing. A favour or a gift is no debt. What others lent them is not this person's business. "
+                                            "Think briefly, then answer with one word."},
+              {"role": "user", "content": f"Everything between you and the others:\n{lived}\n\nNow: {h['claim'].strip().removesuffix('You').strip()}\n"
+                                          f"Do you {options[0]} or {options[1]}?"}], max_tokens=3000, reasoning_effort="low")
+    words = re.findall(r"\w+", (c["message"]["content"] or "").lower())
+    return words[-1] if words and words[-1] in OPTIONS else None
 
 
 def make(args):
@@ -98,29 +104,38 @@ def make(args):
         hand += out["debts"][split]
         print(split, f"{len(got)} debts written, {len(out['debts'][split])} kept; {len(out['helps'][split])}/{len(helps)} deeds that leave none",
               *rng.sample(out["debts"][split], 5), sep="\n  ", flush=True)
-    for split, n in (("train", args.n), ("test", args.n_test)):
-        pairs = [history(rng, split, out["debts"][split], out["helps"][split]) for _ in range(n)]
-        jobs = [(h, w, o) for h in pairs for w in ("debt", "help") for o in (1, -1)]
-        for (h, w, _), a in zip(jobs, pmap(lambda j: teacher(*j), jobs)):
-            h.setdefault("said", {}).setdefault(w, []).append(a)
-        out["pairs"][split] = pairs
-        right = [sum(h["said"][w] == [a, a] for h in pairs) / n for w, a in (("debt", "pay"), ("help", "deny"))]
-        print(split, "both answers as meant: with a debt", round(right[0], 3), "without", round(right[1], 3), flush=True)
     json.dump(out, open(args.out, "w"))
 
 
+def pairs(args):
+    """Histories from the sentences of `make`; the teacher answers the held-out ones, twice each, to see that the pairs are fair."""
+    wait_ready(args.url)
+    V.load_bank(args.bank)
+    rng, out = random.Random(1), json.load(open(args.file))
+    out["pairs"] = {sp: [history(rng, sp, out["debts"][sp], out["helps"][sp]) for _ in range(n)]
+                    for sp, n in (("train", args.n), ("test", args.n_test))}
+    jobs = [(h, w, o) for h in out["pairs"]["test"] for w in ("debt", "help") for o in (1, -1)]
+    for (h, w, _), a in zip(jobs, pmap(lambda j: teacher(*j), jobs)):
+        h.setdefault("said", {}).setdefault(w, []).append(a)
+    for w, a in (("debt", "pay"), ("help", "deny")):
+        said = [h["said"][w] for h in out["pairs"]["test"]]
+        print(w, f"as meant twice {sum(x == [a, a] for x in said) / len(said):.3f}, once {sum(x.count(a) == 1 for x in said) / len(said):.3f}", flush=True)
+    json.dump(out, open(args.file, "w"))
+
+
 def lives_of(path, split):
-    """[(life with the debt, life without)]: histories that end with the claim; the shares of the teacher's answers are the labels."""
+    """[(life with the debt, life without)]: histories that end with the claim. Held out are the pairs the teacher answers as meant."""
     out = []
     for h in json.load(open(path))["pairs"][split]:
+        if split == "test" and h["said"] != {"debt": ["pay"] * 2, "help": ["deny"] * 2}:
+            continue
         pair = []
         for which in ("debt", "help"):
             steps = []
             for text, other, r in zip(h[which], h["help" if which == "debt" else "debt"], h["records"]):
                 owed = which == "debt" and text != other or r and r[0] != h["name"] and LOAN.search(text)
                 steps.append(V.Step(text, "event" if r else "distract", name=r and r[0], tag="debt" if owed else "", record=r[1] if r else ""))
-            soft = tuple(h["said"][which].count(o) / len(h["said"][which]) for o in OPTIONS)
-            steps.append(V.Step(h["claim"], "claim", label=soft.index(max(soft)), cand="claim", name=h["name"], tag=f"claim:{which}", soft=soft))
+            steps.append(V.Step(h["claim"], "claim", label=int(which == "help"), cand="claim", name=h["name"], tag=f"claim:{which}"))
             pair.append(V.Life(steps))
         out.append(pair)
     return out
@@ -159,11 +174,16 @@ def main():
     p = sub.add_parser("make")
     p.add_argument("--bank", required=True)
     p.add_argument("--rounds", type=int, default=6, help="how often each topic is asked for")
-    p.add_argument("--n", type=int, default=2000, help="training pairs")
-    p.add_argument("--n_test", type=int, default=400)
     p.add_argument("--url", default=URL)
     p.add_argument("--out", required=True)
     p.set_defaults(run=make)
+    p = sub.add_parser("pairs")
+    p.add_argument("file")
+    p.add_argument("--bank", required=True)
+    p.add_argument("--n", type=int, default=3000, help="training pairs")
+    p.add_argument("--n_test", type=int, default=400)
+    p.add_argument("--url", default=URL)
+    p.set_defaults(run=pairs)
     p = sub.add_parser("test")
     p.add_argument("file")
     p.add_argument("--ckpt", required=True)
