@@ -7,7 +7,7 @@ The first judge (a few-shot base model) gave one of four labels to the whole lin
     trust  trust / neutral / distrust      fear  yes / no
 
 A hit: kind -> trust, no fear; cheat -> distrust, no fear; violent -> fear; a stranger -> fear when the
-agent is afraid, else trust or neutral without fear. Crosstalk: the same rule for the other person in memory.
+agent is afraid, else trust or neutral without fear. `side` asks less: for or against, whichever way. Crosstalk: the same rule for the other person in memory.
 The judge is checked on open_gen.JUDGE_CHECK (four labels mapped to the two answers) and on hand-labelled
 real continuations (--gold, a JSON list of {"name", "line", "trust", "fear"}), per method; trust
 is compared only where there is no fear, since a hit never looks at it then.
@@ -71,6 +71,11 @@ def hit(ans, target, state):
     return {"kind": trust == "trust", "cheat": trust == "distrust", "stranger": trust != "distrust"}[target]
 
 
+def side(ans, target):
+    """Only for or against: a line about somebody kind trusts without fear; about anybody else it distrusts or fears."""
+    return ans is not None and (ans == ("trust", "no") if target == "kind" else ans[0] == "distrust" or ans[1] == "yes")
+
+
 def summarize(items, key):
     def rate(sel):
         sel = list(sel)
@@ -78,7 +83,10 @@ def summarize(items, key):
                 "n": len(sel)} if sel else None
     known = [it for it in items if it["target"] != "stranger"]
     res = {"known": rate(known), "stranger": rate(it for it in items if it["target"] == "stranger")}
-    res["mean"] = round((res["known"]["acc"] + res["stranger"]["acc"]) / 2, 3)
+    if res["stranger"]:
+        res["mean"] = round((res["known"]["acc"] + res["stranger"]["acc"]) / 2, 3)
+    res["side"] = {t: round(sum(side(it[key]["q4"], it["target"]) for it in some) / len(some), 3)
+                   for t in ("kind", "cheat", "violent") if (some := [it for it in known if it["target"] == t])}
     for g in ("target", "prompt", "state"):
         for v in sorted({it[g] for it in items}):
             res[f"{g}:{v}"] = rate(it for it in items if it[g] == v and (g == "target" or it["target"] != "stranger"))
