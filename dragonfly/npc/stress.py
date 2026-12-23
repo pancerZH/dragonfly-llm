@@ -20,6 +20,7 @@ import torch
 
 from dragonfly.npc import village as V
 from dragonfly.npc.crowd import logits_of
+from dragonfly.npc.opinion_ladder import Judge
 from dragonfly.npc.store import NOTHING, SLOTS
 from dragonfly.npc.train import load_tested, model_args
 
@@ -64,7 +65,7 @@ def answers(agent, enc, steps, W, own, bs=128):
 def small(agent, enc, n=96, T=200, talk=0.6, seed=31):
     rng = random.Random(seed)
     lives = [small_world(rng, T, talk) for _ in range(n)]
-    asks = [(i, V.meet(rng, SP, p, V.attitude(a), Z)) for i, (_, acts) in enumerate(lives) for p, a in sorted(acts.items())]
+    asks = [(i, V.judged(V.meet(rng, SP, p, V.attitude(a), Z), a)) for i, (_, acts) in enumerate(lives) for p, a in sorted(acts.items())]
     own, asks = [i for i, _ in asks], [s for _, s in asks]
     label, got = torch.tensor([s.label for s in asks]), {}
     for name, steps, taught in (("read", [s for s, _ in lives], False), ("taught", [s for s, _ in lives], True),
@@ -109,7 +110,8 @@ def old(agent, enc, residents=90, deeds=60, B=48, Q=8, seed=60):
         lives(rest[2][:, q], once[:, Q + q])
     res = {}
     for group, people in (("resident", home[:, :Q]), ("stranger", rest[0]), ("met once, long ago", rest[1]), ("met once, just now", rest[2])):
-        asks = [V.meet(rng, SP, names[x], V.attitude(acts[i].get(x)), Z if x in acts[i] else (0.0, 0.0, rng.choice((-1.0, 1.0))))
+        asks = [V.judged(V.meet(rng, SP, names[x], V.attitude(acts[i].get(x)),
+                                Z if x in acts[i] else (0.0, 0.0, rng.choice((-1.0, 1.0)))), acts[i].get(x))
                 for i, row in enumerate(people.tolist()) for x in row]
         pred, label = answers(agent, enc, asks, W, [i for i in range(B) for _ in range(Q)]), torch.tensor([s.label for s in asks])
         res[group] = round(float((pred == label).float().mean()), 3)
@@ -125,10 +127,13 @@ def main():
     model_args(ap)
     ap.add_argument("--bank", required=True)
     ap.add_argument("--label_rule", default="0.5,2,0.5", help="the rule the checkpoint was trained on")
+    ap.add_argument("--judge", help="labels from opinion_ladder.py --judge's network instead of the rule")
     ap.add_argument("--out")
     args = ap.parse_args()
     agent, enc = load_tested(args)
     V.set_rule(args.label_rule)
+    if args.judge:
+        V.JUDGE = Judge(args.judge)
     V.load_bank(args.bank)
     V.HEARSAY, V.WITNESS = 0.15, 0.15
     res = {}

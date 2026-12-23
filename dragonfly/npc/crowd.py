@@ -21,12 +21,14 @@ from dataclasses import dataclass
 import torch
 
 from dragonfly.npc import village as V
+from dragonfly.npc.opinion_ladder import Judge
 from dragonfly.npc.train import load_tested, model_args
 
 SP = "test"
 Z = (0.0, 0.0, 0.0)
 AGE_BINS = (10, 50, 150, 10**9)
 KNOWN_BINS = (5, 10, 15, 30, 60, 10**9)
+SURE = 0.8  # a judge is of one mind where an option gets this share
 
 
 @dataclass
@@ -72,7 +74,7 @@ def make_crowd(rng, n_agents, T, P, every, p_event, p_mention, p_change, k_known
 def probe_at(rng, i, t, last, kinds_seen, mentioned, k_known, acts):
     out = []
     for n in rng.sample(sorted(last), min(k_known, len(last))):  # the label: village.attitude of its acts
-        out.append(Probe(i, t, V.meet(rng, SP, n, V.attitude(acts[n]), Z), "known", t - last[n][0], len(last),
+        out.append(Probe(i, t, V.judged(V.meet(rng, SP, n, V.attitude(acts[n]), Z), acts[n]), "known", t - last[n][0], len(last),
                          len(kinds_seen[n]) > 1))
     strangers = [n for n in V.TEST_NAMES if n not in last]
     if strangers:
@@ -174,6 +176,8 @@ def report(probes, hits):
     res = {"known": acc(known), "stranger": acc(lambda p: p.group.startswith("stranger")),
            "stranger:mentioned": acc(lambda p: p.group == "stranger:mentioned"),
            "known_changed": acc(lambda p: known(p) and p.changed)}
+    if any(p.step.soft for p in probes):  # a judge's shares: where it is of one mind
+        res["known, judge sure"] = acc(lambda p: known(p) and max(p.step.soft) >= SURE)
     lo = 0
     for hi in AGE_BINS:
         res[f"known_age[{lo},{hi if hi < 10**9 else 'inf'})"] = acc(lambda p, lo=lo, hi=hi: known(p) and lo <= p.age < hi)
@@ -207,10 +211,13 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--label_rule", default="0,1,0", help="village LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE] "
                                                           "(0,1,0: only the latest act counts)")
+    ap.add_argument("--judge", help="labels from opinion_ladder.py --judge's network instead of the rule")
     ap.add_argument("--memory_only", action="store_true", help="skip the summary / ICL baselines")
     ap.add_argument("--out")
     args = ap.parse_args()
     V.set_rule(args.label_rule)
+    if args.judge:
+        V.JUDGE = Judge(args.judge)
     for k in V.KINDS:
         V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
     if args.all_names:
