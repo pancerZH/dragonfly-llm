@@ -168,6 +168,19 @@ class CharTok:
         return "".join(self.convert_ids_to_tokens(ids)).replace("\u0120", " ")
 
 
+class Tok(CharTok):
+    """Batches of characters, as Encoder wants them."""
+
+    def __call__(self, text, add_special_tokens=True, return_tensors=None, padding=False, return_offsets_mapping=False):
+        rows = [[1 + ord(c) % 60 for c in t] for t in ([text] if isinstance(text, str) else text)]
+        if return_tensors:
+            n = max(map(len, rows))
+            return {"input_ids": torch.tensor([r + [0] * (n - len(r)) for r in rows]),
+                    "attention_mask": torch.tensor([[1] * len(r) + [0] * (n - len(r)) for r in rows])}
+        one = {"input_ids": rows[0] if isinstance(text, str) else rows}
+        return one | ({"offset_mapping": [(i, i + 1) for i in range(len(text))]} if return_offsets_mapping else {})
+
+
 def tiny_pool():
     from dragonfly.npc.model import word_pieces
     from dragonfly.npc.runtime import NPCPool
@@ -554,16 +567,6 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     from dragonfly.npc import village as V
     from dragonfly.npc.train import Encoder, run_lives, train_pass
 
-    class Tok(CharTok):
-        def __call__(self, text, add_special_tokens=True, return_tensors=None, padding=False, return_offsets_mapping=False):
-            rows = [[1 + ord(c) % 60 for c in t] for t in ([text] if isinstance(text, str) else text)]
-            if return_tensors:
-                n = max(map(len, rows))
-                return {"input_ids": torch.tensor([r + [0] * (n - len(r)) for r in rows]),
-                        "attention_mask": torch.tensor([[1] * len(r) + [0] * (n - len(r)) for r in rows])}
-            one = {"input_ids": rows[0] if isinstance(text, str) else rows}
-            return one | ({"offset_mapping": [(i, i + 1) for i in range(len(text))]} if return_offsets_mapping else {})
-
     monkeypatch.setattr(V, "KIN_DEEDS", 0.2)
     rng = random.Random(3)
     lives = [V.sample_life(rng, 6) for _ in range(4)]
@@ -628,6 +631,25 @@ def test_a_write_that_looks_is_the_table_before_training_and_stays_bounded_after
         for _ in range(100):
             a = a + look.change(torch.tensor([0]), torch.randint(3, (1,)), torch.zeros(1, 2), a)
     assert a[..., :12].abs().max() <= math.exp(LOOK) / (1 - 0.9) + 1e-3
+
+
+def test_the_debt_test_answers_every_pair_with_and_without_the_free_numbers(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from dragonfly.npc import debt, train
+    from dragonfly.npc import village as V
+
+    said = {"debt": ["pay", "pay"], "help": ["deny", "deny"]}
+    pair = {"name": "Sam", "debt": [" Sam lent you coins."], "help": [" Sam fed your dog."], "records": [["Sam", "kind"]],
+            "claim": " Sam wants a hand. You", "said": said}
+    (tmp_path / "d.json").write_text(json.dumps({"pairs": {"test": [pair, pair | {"said": said | {"help": ["pay", "deny"]}}, pair]}}))
+    agent = tiny_agent(concept_dim=10)
+    monkeypatch.setattr(train, "load_tested", lambda args: (agent, train.Encoder(Tok(), "cpu", V.CANDS)))
+    debt.test(SimpleNamespace(file=tmp_path / "d.json", out=tmp_path / "o.json"))
+    got = json.loads((tmp_path / "o.json").read_text())
+    assert set(got) == {"read", "read, free numbers off", "taught", "taught, free numbers off"}
+    assert got["read, free numbers off"]["right"] == 0.5 and got["read, free numbers off"]["both of a pair"] == 0.0
 
 
 def test_a_judged_history_is_a_life_that_ends_with_soft_questions(tmp_path):

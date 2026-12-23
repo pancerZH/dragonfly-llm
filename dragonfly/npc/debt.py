@@ -159,7 +159,7 @@ def test(args):
             if not free:
                 Wf[..., SLOTS * agent.cfg.copies:] = 0
             asks = [life.steps[-1] for life in lives]
-            hit = (answers(agent, enc, asks, Wf, list(range(len(asks)))) == torch.tensor([i % 2 for i in range(len(asks))])).float().view(-1, 2)
+            hit = (answers(agent, enc, asks, Wf, list(range(len(asks)))).argmax(1) == torch.tensor([i % 2 for i in range(len(asks))])).float().view(-1, 2)
             res[name + ("" if free else ", free numbers off")] = {
                 "right": round(float(hit.mean()), 3), "with a debt": round(float(hit[:, 0].mean()), 3),
                 "without": round(float(hit[:, 1].mean()), 3), "both of a pair": round(float(hit.prod(1).mean()), 3)}
