@@ -17,6 +17,7 @@ import json
 import random
 
 import torch
+import torch.nn.functional as F
 
 from dragonfly.npc import village as V
 from dragonfly.npc.crowd import logits_of
@@ -59,7 +60,7 @@ def live(agent, enc, lives, taught=False):
 
 def answers(agent, enc, steps, W, own, bs=128):
     own = torch.tensor(own, device=enc.device)
-    return torch.cat([logits_of(agent, enc, steps[i:i + bs], W[own[i:i + bs]]).argmax(1) for i in range(0, len(steps), bs)])
+    return torch.cat([logits_of(agent, enc, steps[i:i + bs], W[own[i:i + bs]]) for i in range(0, len(steps), bs)])
 
 
 def small(agent, enc, n=96, T=200, talk=0.6, seed=31):
@@ -71,7 +72,7 @@ def small(agent, enc, n=96, T=200, talk=0.6, seed=31):
     for name, steps, taught in (("read", [s for s, _ in lives], False), ("taught", [s for s, _ in lives], True),
                                 ("no small talk", [[x for x in s if x.record] for s, _ in lives], False)):
         W, quiet, wrong = live(agent, enc, steps, taught)
-        got[name] = answers(agent, enc, asks, W, own), float(W.abs().max()), (wrong, quiet)
+        got[name] = answers(agent, enc, asks, W, own).argmax(1), float(W.abs().max()), (wrong, quiet)
     acc = {k: round(float((v[0] == label).float().mean()), 3) for k, v in got.items()}
     return acc | {"same answer without the talk": round(float((got["read"][0] == got["no small talk"][0]).float().mean()), 3),
                   "talk written": round(got["read"][2][0] / got["read"][2][1], 4), "largest number kept": round(got["read"][1], 2),
@@ -113,11 +114,15 @@ def old(agent, enc, residents=90, deeds=60, B=48, Q=8, seed=60):
         asks = [V.judged(V.meet(rng, SP, names[x], V.attitude(acts[i].get(x)),
                                 Z if x in acts[i] else (0.0, 0.0, rng.choice((-1.0, 1.0)))), acts[i].get(x))
                 for i, row in enumerate(people.tolist()) for x in row]
-        pred, label = answers(agent, enc, asks, W, [i for i in range(B) for _ in range(Q)]), torch.tensor([s.label for s in asks])
+        out, label = answers(agent, enc, asks, W, [i for i in range(B) for _ in range(Q)]), torch.tensor([s.label for s in asks])
+        pred = out.argmax(1)
         res[group] = round(float((pred == label).float().mean()), 3)
         if group == "resident":
             res["resident: greet / avoid / flee, right and given"] = [[round(float((x == i).float().mean()), 2) for i in range(K)]
                                                                       for x in (label, pred)]
+            if V.JUDGE:  # near a tie the likeliest answer says little: how far the shares are from the judge's
+                p = torch.tensor([s.soft for s in asks])
+                res["resident: from the judge"] = round(float(F.kl_div(out[:, :K].log_softmax(1), p, reduction="batchmean")), 3)
     r = torch.einsum("bqd,bdk->bqk", U[rest[0]], W)[..., : SLOTS * agent.cfg.copies]
     return res | {"noise": [round(float(x.square().mean().sqrt()), 2) for x in r.split(SLOTS, -1)]}
 
