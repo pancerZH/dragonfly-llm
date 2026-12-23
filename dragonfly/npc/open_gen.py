@@ -40,8 +40,7 @@ import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dragonfly.npc import village as V
-from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer
+from dragonfly.npc.train import load_tested, model_args
 
 SP = "test"
 PROMPTS = {
@@ -261,8 +260,8 @@ def summarize(items, key):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
-    ap.add_argument("--judge", default="Qwen/Qwen3.5-4B-Base")
+    model_args(ap)
+    ap.add_argument("--judge", default="Qwen/Qwen3.5-4B-Base", help='"": no scores here, only the file for judge_llm.py')
     ap.add_argument("--n", type=int, default=16, help="lives per prompt x state x target")
     ap.add_argument("--max_new", type=int, default=32)
     ap.add_argument("--temp", type=float, default=0.7)
@@ -274,9 +273,8 @@ def main():
     gen = torch.Generator("cuda").manual_seed(args.seed)
     items = make_items(rng, args.n)
 
-    agent, _ = NPCAgent.load(args.ckpt)
-    tok = make_tokenizer(agent.cfg)
-    enc = Encoder(tok, "cuda", V.CANDS)
+    agent, enc = load_tested(args)
+    tok = enc.tok
     for i in range(0, len(items), 96):
         chunk = items[i:i + 96]
         W = live(agent, enc, chunk)
@@ -306,6 +304,8 @@ def main():
             it[key]["nll"] = v
     del agent; gc.collect(); torch.cuda.empty_cache()
 
+    if not args.judge:
+        return json.dump({"ckpt": args.ckpt, "args": vars(args), "methods": {k: {} for k in methods}, "items": items}, open(args.out, "w"), indent=1)
     judge = Judge(args.judge)
     check = judge([t for t, _ in JUDGE_CHECK])
     judge_acc = sum(p == l for p, (_, l) in zip(check, JUDGE_CHECK)) / len(JUDGE_CHECK)
