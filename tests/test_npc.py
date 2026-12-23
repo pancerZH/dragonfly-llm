@@ -1,3 +1,5 @@
+import math
+
 import pytest
 import torch
 
@@ -101,12 +103,14 @@ def test_style_read_starts_silent_and_leaves_the_write_alone():
     with torch.no_grad():
         _, W, _ = agent.step(ids, mask, last, cand, s, agent.init_W(3, "cpu"))
         ref, _, _ = agent.step(ids, mask, last, cand, s, W, write=False)
-        same, _, _ = styled.step(ids, mask, last, cand, s, W, write=False)
+        same, _, _ = styled.step(ids, mask, last, cand, s, W, write=False, speak=True)
         styled.v_style.normal_()
-        lg, _, _ = styled.step(ids, mask, last, cand, s, W, write=False)
+        quiet, _, _ = styled.step(ids, mask, last, cand, s, W, write=False)
+        lg, _, _ = styled.step(ids, mask, last, cand, s, W, write=False, speak=True)
         W_next = styled.step(ids, mask, last, cand, s, agent.init_W(3, "cpu"))[1]
-        empty, _, _ = styled.step(ids, mask, last, cand, s, torch.zeros_like(W), write=False)
+        empty, _, _ = styled.step(ids, mask, last, cand, s, torch.zeros_like(W), write=False, speak=True)
         base, _, _ = agent.step(ids, mask, last, cand, s, torch.zeros_like(W), write=False)
+    assert torch.equal(quiet, ref)  # a decision never sees it
     assert torch.equal(same, ref)  # V_style = 0: the old checkpoint's behaviour
     assert not torch.allclose(lg, ref)  # the style read changes the output
     assert torch.equal(W_next, W)  # but never what is written
@@ -190,7 +194,7 @@ def test_runtime_batches_npcs_independently_and_generates_like_the_uncached_step
             t = torch.tensor([seq])
             m = torch.ones_like(t)
             _, _, _, h = pool.agent.step(t, m, m.sum(1) - 1, t[:, :1], pool.drives["b"][None], pool.W["b"][None],
-                                         write=False, return_hidden=True)
+                                         write=False, return_hidden=True, speak=True)
             seq.append(int(pool.agent.lm.lm_head(h[:, -1]).argmax(-1)))
     assert got == seq[len(ids):]
 
@@ -294,38 +298,61 @@ def test_word_codes_are_unrelated_between_words_and_shared_by_pieces_and_spellin
     assert not any(k.startswith("key_") for k in agent.heads_state_dict())
 
 
+class NameTok:
+    words = "_Sam _Otto _Mil ler _Bak er 's _hit _Miller".replace("_", "\u0120").split(" ")
+
+    def __len__(self):
+        return len(self.words)
+
+    def convert_ids_to_tokens(self, ids):
+        return [self.words[i] for i in ids]
+
+    def decode(self, ids):
+        return "".join(self.words[i] for i in ids).replace("\u0120", " ")
+
+    def __call__(self, text, add_special_tokens=True):
+        split = {"Sam": [0], "Otto": [1], "Miller": [2, 3], "Baker": [4, 5]}
+        return {"input_ids": [i for w in text.split() for i in split[w]]}
+
+
 def test_a_known_full_name_is_one_key_and_shares_nothing_with_its_words():
     from dragonfly.npc.model import word_pieces
 
-    class Tok:
-        words = "_Sam _Otto _Mil ler _Bak er 's _hit _Miller".replace("_", "\u0120").split(" ")
-
-        def __len__(self):
-            return len(self.words)
-
-        def convert_ids_to_tokens(self, ids):
-            return [self.words[i] for i in ids]
-
-        def decode(self, ids):
-            return "".join(self.words[i] for i in ids).replace("\u0120", " ")
-
-        def __call__(self, text, add_special_tokens=True):
-            split = {"Sam": [0], "Otto": [1], "Miller": [2, 3], "Baker": [4, 5]}
-            return {"input_ids": split[text.strip()]}
-
     agent = tiny_agent(code_dim=256)
-    agent.key_chain, agent.key_joins = word_pieces(Tok(), 64)
-    agent._tok = Tok()
+    agent.key_chain, agent.key_joins = word_pieces(NameTok(), 64)
+    agent._tok = NameTok()
     words = lambda *ids: agent.words(torch.tensor([ids]))[0].tolist()  # noqa: E731
     before = words(0, 4, 5, 6, 7)
     assert before[0] != before[1] == before[2]
-    agent.know_names(["Sam Miller", "Sam Baker", "Otto Baker"])
+    agent.know_names(["Sam Miller", "Sam Baker", "Otto Baker"], only=False)
     baker, miller, otto = words(0, 4, 5, 6, 7), words(7, 0, 2, 3, 7), words(1, 4, 5)
     assert len(set(baker[:3])) == len(set(miller[1:4])) == len(set(otto)) == 1  # every piece of the name has its key
     assert len({baker[0], miller[1], otto[0], before[0], before[1]}) == 5
     assert baker[3:] == before[3:] and miller[1] == words(0, 8)[0]  # the words around it stay; other pieces, same name
     assert words(1, 2, 3)[0] == words(1)[0] and words(4, 5)[0] == before[1]  # Otto Miller is not on the list; Baker alone
     assert "name_pairs" not in agent.heads_state_dict()
+
+
+def test_every_listed_name_has_its_own_row_and_no_other_word_has_any():
+    from dragonfly.npc.model import word_pieces
+
+    agent = tiny_agent(code_dim=8)
+    agent.key_chain, agent.key_joins = word_pieces(NameTok(), 64)
+    agent._tok = NameTok()
+    sentence = torch.tensor([[7, 0, 2, 3, 7, 1, 6]])  # hit Sam Miller hit Otto 's
+    before = agent.key(sentence)
+    agent.know_names(["Otto", "Sam Miller"])
+    u = agent.key(sentence)[0]
+    assert before.abs().sum(-1).min() > 0  # without the list every word has a key
+    assert u.argmax(-1)[[1, 2, 3, 5]].tolist() == [1, 1, 1, 0] and u.sum(-1).tolist() == [0, 1, 1, 1, 0, 1, 0]
+    agent.know_names(["Sam", "Otto", "Sam Baker"])  # newcomers: the rows of the others stay
+    assert torch.equal(agent.key(sentence)[0], u) and agent.key(torch.tensor([[0, 4, 5]])).argmax(-1).tolist() == [[3, 3, 3]]
+    W = torch.randn(1, 8, 8)
+    others = W.clone()
+    others[:, [2, 3, 4, 5, 6, 7]] = torch.randn(6, 8) * 100  # whatever the NPC knows of anybody else
+    ask = lambda W: agent.step(sentence, torch.ones(1, 7).long(), torch.tensor([6]), torch.tensor([[1, 2, 3]]),  # noqa: E731
+                               torch.zeros(1, 3), W, write=False)[0]
+    assert torch.equal(ask(W), ask(others)) and not torch.equal(ask(W), ask(W * 0))
 
 
 def test_blind_writes_depend_on_the_text_alone_and_decisions_write_nothing():
@@ -391,11 +418,11 @@ def test_a_word_said_twice_or_in_pieces_is_written_once():
     from dragonfly.npc.store import ExactWriteHead
 
     a, b, c = torch.eye(8)[:3]
-    u, W = torch.stack([a, b, a, c, a])[None], torch.randn(1, 8, 6)
-    g, add, forget = torch.tensor([[0.7, 0.2, 1.0, 0.0, 1.0]]), torch.randn(1, 6), torch.rand(1, 6)
-    once = ExactWriteHead.delta(u, g, add, forget, W)
-    assert torch.allclose(once, ExactWriteHead.delta(u[:, 1:3], g[:, 1:3], add, forget, W))
-    assert torch.allclose((W + once)[0, 0], (1 - forget[0]) * W[0, 0] + add[0], atol=1e-6)
+    u, W, head = torch.stack([a, b, a, c, a])[None], torch.randn(1, 8, 6), ExactWriteHead(8, 6)
+    g, deed = torch.tensor([[0.7, 0.2, 1.0, 0.0, 1.0]]), (torch.tensor([0]), torch.tensor([1]), torch.zeros(1, 0))
+    once = head.delta(u, g, *deed, W)
+    assert torch.allclose(once, head.delta(u[:, 1:3], g[:, 1:3], *deed, W))
+    assert torch.allclose((W + once)[0, 0], 0.5 * W[0, 0] + torch.eye(6)[1], atol=1e-6)
 
 
 def test_a_write_puts_the_true_type_at_the_pointed_word_and_nothing_for_small_talk():
@@ -434,15 +461,15 @@ def test_every_copy_of_a_table_can_be_the_formula_and_no_source_is_special_at_th
     fixed, table = ExactWriteHead(32, 8, keep=0.8), ExactWriteHead(32, 14, keep=0.8, update="table", copies=2)
     types = torch.tensor([[s, k] for s in range(3) for k in range(4)])  # 3 = nothing
     free, some = torch.randn(12, 2), types[:, 1] < 3
-    add, forget = table.change(*types.unbind(-1), free)
+    add, forget = table.types(*types.unbind(-1), free)
     assert add.shape == forget.shape == (12, 14) and add[~some].abs().sum() + forget[~some].abs().sum() == 0
     for c, keep in enumerate(START[2]):
         assert torch.allclose(1 - forget[some][:, 6 * c:6 * c + 6], torch.tensor(keep))
     with torch.no_grad():
         table.table_keep.copy_(torch.tensor([[0.8, 0.8], [1.0, 0.8], [1.0, 0.8]])[:, None].logit(1e-6))  # a rumour never fades a deed
         table.table_heard.fill_(5 / 7).log_()
-    add, forget = table.change(*types.unbind(-1), free)
-    for want, got in zip(fixed.change(*types.unbind(-1), free), (add, forget)):
+    add, forget = table.types(*types.unbind(-1), free)
+    for want, got in zip(fixed.types(*types.unbind(-1), free), (add, forget)):
         assert torch.allclose(want, got[:, 6:], atol=1e-5) and torch.allclose(want[:, :6], got[:, :6], atol=1e-5)
 
 
@@ -576,3 +603,32 @@ def test_the_wide_convolution_gives_the_same_word_by_word():
     state = x[..., :6].clone()  # a cache holds the 6 inputs before the next position
     parts = [_torch_causal_conv1d_update(x[..., i:j], state, weight, bias) for i, j in ((6, 7), (7, 8), (8, 12))]
     assert torch.allclose(torch.cat(parts, -1), whole[..., 6:], atol=1e-6) and torch.equal(state, x[..., -6:])
+
+
+def test_a_write_that_looks_is_the_table_before_training_and_stays_bounded_after_it():
+    from dragonfly.npc.store import LOOK, ExactWriteHead
+
+    blind, look = ExactWriteHead(16, 14, update="table", copies=2), ExactWriteHead(16, 14, update="table", copies=2, look=8)
+    deed, r = (torch.tensor([0, 1, 2]), torch.tensor([0, 2, 3]), torch.randn(3, 2)), torch.randn(3, 1, 14)
+    assert torch.equal(blind.change(*deed, r), look.change(*deed, r))
+    with torch.no_grad():
+        look.table_gain.normal_(std=100.0)
+        assert not torch.allclose(blind.change(*deed, r), look.change(*deed, r)) and look.change(*deed, r)[2].abs().sum() == 0
+        a = torch.zeros(1, 1, 14)
+        for _ in range(100):
+            a = a + look.change(torch.tensor([0]), torch.randint(3, (1,)), torch.zeros(1, 2), a)
+    assert a[..., :12].abs().max() <= math.exp(LOOK) / (1 - 0.9) + 1e-3
+
+
+def test_a_judged_history_is_a_life_that_ends_with_soft_questions(tmp_path):
+    import json
+
+    from dragonfly.npc.opinions import SITUATIONS, lives_of
+
+    said = [{"meet": "greet", "buy": "buy", "lend": "refuse", "walk": "accept"}, {"meet": "avoid", "buy": "buy", "lend": "refuse", "walk": "refuse"}]
+    h = {"name": "Sam", "split": "train", "acts": ["kind"], "steps": [" Sam fed your dog.", " It rains."], "records": [["Sam", "kind"], None],
+         "asks": {k: " Sam comes. You" for k in SITUATIONS}, "thought": said, "speech": [[" Sam. You", " smile.", [0, 0, 0], "Sam"]]}
+    (tmp_path / "a.json").write_text(json.dumps([h, h | {"split": "test"}, h | {"thought": [None, None]}]))
+    (life, lines), = lives_of([tmp_path / "a.json"], "train")
+    assert [s.record for s in life.steps[:2]] == ["kind", ""] and len(life.steps) == 6 and lines == [(" Sam. You", " smile.", (0, 0, 0))]
+    assert life.steps[2].soft == (0.5, 0.5, 0.0) and life.steps[4].soft == (0.0, 1.0) and life.steps[4].label == 1

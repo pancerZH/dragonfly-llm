@@ -1,7 +1,7 @@
 """How long does an NPC remember? Told from what it does, not from the numbers inside (docs/math-model.md 6.1).
 
 Many histories of one person each (deeds, rumours, witnessed deeds), then a meeting at rest. The answers are held against the
-stance rule with every keep from 0.05 to 1, with and without a grudge; the rule that fits best is what the NPC goes by.
+stance rule with every keep from 0.05 to 1, plain, with a grudge and with betrayal counting three times; the rule that fits best is what the NPC goes by.
 `taught` writes what each sentence truly was, so that only the memory and the acting on it are judged.
 
     uv run --group llm python -m dragonfly.npc.kept --ckpt ckpt/npc-....pt --bank data/npc/bank.json --label_rule 0.8,2,0.5
@@ -15,8 +15,7 @@ import random
 
 from dragonfly.npc import village as V
 from dragonfly.npc.eval_village import run
-from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer
+from dragonfly.npc.train import load_tested, model_args
 
 SP = "test"
 KEEPS = [round(0.05 * i, 2) for i in range(1, 21)]
@@ -44,30 +43,30 @@ def agreement(pred, label, only=None):
 def judge(pred, acts, rule):
     """Against the labels' rule: all histories, those its latest act alone gets wrong, those milestone 1's rule gets wrong and
     those it gets right (read the two together: with a grudge the first all ask to flee, so fleeing from everybody would do);
-    and the keep (and grudge) of the rule that explains the answers best."""
+    and the keep (and grudge, and weight of a betrayal) of the rule that explains the answers best."""
     label, old = stances(rule, acts), stances(MILESTONE, acts)
     latest = [V.KINDS.index(a[-1].lstrip("~^")) for a in acts]
     _, violent, margin, *_ = rule.split(",")
-    fits = {(k, g): agreement(pred, stances(f"{k},{violent},{margin},{g}", acts))["acc"] for g in (0, 2) for k in KEEPS}
+    fits = {(k, g, b): agreement(pred, stances(f"{k},{violent},{margin},{g},{b}", acts))["acc"]
+            for g, b in ((0, 1), (2, 1), (0, 3)) for k in KEEPS}
     best = max(fits, key=fits.get)
     return {"all": agreement(pred, label), "not the latest act": agreement(pred, label, [a != b for a, b in zip(label, latest)]),
             "not the 0.5 rule": agreement(pred, label, [a != b for a, b in zip(label, old)]),
             "like the 0.5 rule": agreement(pred, label, [a == b for a, b in zip(label, old)]),
-            "goes by": {"keep": best[0], "grudge": best[1], "fit": fits[best]},
-            "fits": {f"{k},{g}": v for (k, g), v in fits.items()}}
+            "goes by": {"keep": best[0], "grudge": best[1], "betrayal": best[2], "fit": fits[best]},
+            "fits": {f"{k},{g},{b}": v for (k, g, b), v in fits.items()}}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
+    model_args(ap)
     ap.add_argument("--bank", required=True)
     ap.add_argument("--label_rule", default=MILESTONE, help="the rule the checkpoint was trained on")
     ap.add_argument("--n", type=int, default=1536, help="histories")
     ap.add_argument("--longest", type=int, default=8, help="most events in a history")
     ap.add_argument("--out")
     args = ap.parse_args()
-    agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
+    agent, enc = load_tested(args)
     V.load_bank(args.bank)
     rng = random.Random(29)
     lists = sorted((history(rng, args.longest) for _ in range(args.n)), key=len)  # like lengths together: less padding

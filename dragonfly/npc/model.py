@@ -6,7 +6,9 @@ drives `s`; everything trained is shared by all NPCs.
     cuts it: all pieces of "Gina" carry the code of "Gina", which has nothing to do with that of "Gita". A key only has to
     tell people apart; the meaning in an embedding is what makes keys overlap, and in a village of 100 strangers then stop
     being strangers. A name of several words is one key too, if it is on the list given to `know_names`: words alone cannot
-    tell Sam Baker from Otto Baker.
+    tell Sam Baker from Otto Baker. With that list every name on it has a row of `W` to itself and no other word reads or is
+    written, so nobody blurs into anybody, however many people there are and however much they did (docs/math-model.md 3.8);
+    `know_names(..., only=False)` keeps the random codes and lets every word read.
   - A sentence is either lived through or decided on. Lived through, it is written without reading memory: at the split
     layer it is read for whose name, what source and what kind of deed, and `W` changes by a formula (store.py). So what is
     written depends on the text alone, however much the NPC remembers.
@@ -53,6 +55,9 @@ class NPCConfig:
     heard: float = 5 / 7  # store.py: size of hearsay next to something seen
     caution: float = 2.0  # store.py: how clearly a sentence must be more than small talk to be written (logits)
     update: str = "fixed"  # store.py: "fixed" = the formula, "table" = how long things are kept is trained
+    look: int = 0  # store.py, table: width of the net that weighs a sentence by what is known of the person (0: off)
+    look_noise: float = 0.0  # training: noise on what that net sees
+    free_keep: tuple = ()  # store.py: what each free number keeps (default: `keep`)
     copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest
 
 
@@ -156,7 +161,8 @@ class NPCAgent(nn.Module):
         self.d_model = d
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
         self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.keep, cfg.heard, skip=int(cfg.bos),
-                                         caution=cfg.caution, update=cfg.update, copies=cfg.copies)
+                                         caution=cfg.caution, update=cfg.update, copies=cfg.copies, look=cfg.look,
+                                         look_noise=cfg.look_noise, free_keep=tuple(cfg.free_keep))
         self.read_a = nn.Linear(cfg.concept_dim, cfg.read_hidden)
         self.read_b = nn.Parameter(torch.zeros(cfg.read_hidden, cfg.concept_dim))
         self.state_matrix = NormedStateMatrix(
@@ -173,6 +179,7 @@ class NPCAgent(nn.Module):
         signs = torch.randint(0, 2, (3, 257, cfg.code_dim), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
         self.register_buffer("key_signs", signs, persistent=False)
         self.register_buffer("name_pairs", torch.zeros(0, dtype=torch.long), persistent=False)
+        self.register_buffer("name_words", torch.zeros(0, dtype=torch.long), persistent=False)  # i-th: whose row of W is i
         self._tok = tok
         self._front: list = []
         self._ctx: dict | None = None
@@ -212,14 +219,29 @@ class NPCAgent(nn.Module):
     def init_W(self, batch_size: int, device) -> torch.Tensor:
         return torch.zeros(batch_size, self.cfg.code_dim, self.cfg.concept_dim, device=device)
 
-    def know_names(self, names):
-        """The list of characters: each name of several words becomes one key. Words of it that stand alone keep their own."""
+    def know_names(self, names, only=True):
+        """The list of characters: each name is one key, however many words it has. Words of it that stand alone keep their own.
+        `only`: these names alone have a place in memory, a row of `W` each. More names can be added at any time."""
+        names = list(names)
         pairs = {tuple(two) for name in names for two in zip(name.split(), name.split()[1:])}
         if pairs:
-            ids = lambda w: self._tok(" " + w, add_special_tokens=False)["input_ids"]  # noqa: E731
-            code = {w: self.words(torch.tensor(ids(w), device=self.name_pairs.device))[-1] for w in {w for two in pairs for w in two}}
+            code = self.name_hashes(sorted({w for two in pairs for w in two}))
             new = torch.stack([self.pair_code(code[a], code[b]) for a, b in pairs])
             self.name_pairs = torch.cat([self.name_pairs, new]).unique()
+        if only:
+            known = set(self.name_words.tolist())
+            new = [h for h in dict.fromkeys(int(h) for h in self.name_hashes(names).values()) if h not in known]
+            self.name_words = torch.cat([self.name_words, torch.tensor(new, dtype=torch.long, device=self.name_words.device)])
+            assert len(self.name_words) <= self.cfg.code_dim, "more names than rows of W (code_dim)"
+
+    def name_hashes(self, names):
+        """{name: the hash of the word it is}, all names of as many tokens at once."""
+        ids = {n: tuple(self._tok(" " + n, add_special_tokens=False)["input_ids"]) for n in names}
+        out = {}
+        for size in {len(x) for x in ids.values()}:
+            some = [n for n in names if len(ids[n]) == size]
+            out |= zip(some, self.words(torch.tensor([ids[n] for n in some], device=self.name_pairs.device))[:, -1])
+        return out
 
     @staticmethod
     def pair_code(a, b):
@@ -250,9 +272,15 @@ class NPCAgent(nn.Module):
         return torch.stack(h, -1)
 
     def key(self, ids):
-        """(..., T) token ids of whole sentences or names -> (..., T, code_dim): the product of three random sign rows
-        picked by the word's hash, unrelated for any two words, from small tables."""
-        w, n = self.words(ids), self.key_signs.size(1)
+        """(..., T) token ids of whole sentences or names -> (..., T, code_dim). With a list of characters: the row that is this
+        name's, zeros for any other word. Else the product of three random sign rows picked by the word's hash, unrelated for
+        any two words, from small tables."""
+        w = self.words(ids)
+        if len(self.name_words):
+            known, row = self.name_words.sort()
+            at = torch.searchsorted(known, w).clamp_max(len(known) - 1)
+            return F.one_hot(row[at], self.cfg.code_dim).float() * (known[at] == w)[..., None]
+        n = self.key_signs.size(1)
         a, b, c = self.key_signs
         return a[w % n] * b[w // n % n] * c[w // n**2 % n] * self.cfg.code_dim**-0.5
 
@@ -306,12 +334,13 @@ class NPCAgent(nn.Module):
         return ctx["keep_state"]
 
     def step(self, ids, mask, last_idx, cand_ids, state, W, write=True, return_hidden: bool = False, read_keep=None,
-             record=None):
+             record=None, speak=False):
         """One pass over a batch of sentences. Returns the candidate logits `(B, n_cand)`, the new `W`, what each token got
         of the write (B, T) or None, and with `return_hidden` the final hidden states of every position.
         `write`: True = all are lived through, False = all are decisions, or a (B,) bool mask of the lived ones.
         `record` (B, 2): the true source and kind of each sentence (training), else they are read from the text.
-        `read_keep` (B, T) scales the memory read per token (diagnostics)."""
+        `read_keep` (B, T) scales the memory read per token (diagnostics). `speak`: words are asked for, not a decision: the
+        style read (cfg.style_layer) colours them, and leaves every decision as it is."""
         live = None
         if write is not False:
             live = torch.ones(len(ids), device=ids.device) if write is True else write.float()
@@ -320,7 +349,7 @@ class NPCAgent(nn.Module):
         x0, extra = self.embed(ids)
         x, u, uW = self.read_input(ids, x0, W, read_keep)
         self._ctx = {"u": u, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state, "write": live is not None,
-                     "record": record, "W_next": W, "g": None, "types": None, "uW": uW}
+                     "record": record, "W_next": W, "g": None, "types": None, "uW": uW if speak else None}
         try:
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:

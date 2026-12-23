@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from dragonfly.core import metabolic_write_weight
@@ -54,8 +55,11 @@ class Encoder:
             "last_idx": mask.sum(1) - 1,
             "cand_ids": torch.tensor([c + c[:1] * (self.n_cand - len(c)) for c in cand], device=self.device),
             "cand_mask": torch.tensor([[i < len(c) for i in range(self.n_cand)] for c in cand], device=self.device),
+            "cand": torch.tensor([list(self.cands).index(s.cand) for s in steps], device=self.device),
             "state": torch.tensor(state, device=self.device),
             "label": torch.tensor([s.label for s in steps], device=self.device),
+            "target": torch.tensor([(*s.soft, *[0.0] * (self.n_cand - len(s.soft))) if getattr(s, "soft", ()) else
+                                    [float(i == s.label) for i in range(self.n_cand)] for s in steps], device=self.device),
             "quiet": torch.tensor([s.kind in QUIET for s in steps], device=self.device),
             "live": torch.tensor([s.kind in LIVED for s in steps], device=self.device),
             "record": torch.tensor([record_type(getattr(s, "record", "")) for s in steps], device=self.device),
@@ -85,6 +89,19 @@ def make_tokenizer(cfg):
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     return tok
+
+
+def model_args(ap, **kw):
+    ap.add_argument("--ckpt", **({"required": True} | kw))
+    ap.add_argument("--all_words", action="store_true", help="milestone 1's keys: random codes, and every word reads memory; else "
+                                                             "only the listed names have a place in it (NPCAgent.know_names)")
+
+
+def load_tested(args, device="cuda"):
+    """The checkpoint of model_args as the tests meet it, told who there is, and its Encoder."""
+    agent, _ = NPCAgent.load(args.ckpt, device)
+    agent.know_names(world.everybody(), only=not args.all_words)
+    return agent, Encoder(make_tokenizer(agent.cfg), device, world.CANDS)
 
 
 def type_loss(types, b, doer):
@@ -131,14 +148,33 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, taught=False):
     return out, W
 
 
-def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2):
+class Shortcut(nn.Module):
+    """Training only: a small network that answers about a person from the numbers kept, next to the LM. The memory update
+    learns from it without the noise of a gradient that came through the LM, and the LM learns to read the same memory."""
+
+    def __init__(self, concept_dim, state_dim, n_kinds, n_cand, hidden=64):
+        super().__init__()
+        self.kinds = n_kinds
+        self.net = nn.Sequential(nn.Linear(concept_dim + state_dim + n_kinds, hidden), nn.GELU(), nn.Linear(hidden, n_cand))
+
+    def forward(self, u, W, b):
+        """The loss on the decisions about somebody. `u`: with a list of names only the name's tokens have a key."""
+        about = u.amax((1, 2)) > 0
+        r = torch.einsum("bd,bdk->bk", u[about].amax(1), W[about])
+        x = torch.cat([r, b["state"][about], F.one_hot(b["cand"][about], self.kinds)], -1)
+        logits = self.net(x).masked_fill(~b["cand_mask"][about], -1e9)
+        return F.cross_entropy(logits, b["target"][about], reduction="sum")
+
+
+def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None, name_debt=0.0):
     """run_lives(taught=True) for training, with the same decisions, gradients and memories for about a quarter of the work.
     A lived sentence is written without reading memory, so all of them are read at once, by the first layers only and
     without gradients through the base; the formula then gives every NPC's memory at every step, and all decisions are
     made at once. Decisions without a right answer are left out, and `kl_share` of the others get lm_kl.
-    Returns (logits, batch, kl or None) per group of decisions, the final memories, and the mean type_loss."""
-    T, head = len(lives[0].steps), agent.write_head
-    at = [(i, t, life.steps[t]) for i, life in enumerate(lives) for t in range(T)]
+    Returns (logits, batch, kl or None) per group of decisions, the final memories, the mean type_loss, and the shortcut's
+    mean loss."""
+    T, head = max(len(life.steps) for life in lives), agent.write_head
+    at = [(i, t, s) for i, life in enumerate(lives) for t, s in enumerate(life.steps)]
     lived = [x for x in at if x[2].kind in LIVED]
     asked = [x for x in at if x[2].kind not in LIVED and x[2].label >= 0]
     length = lambda x: len(x[2].text)  # noqa: E731
@@ -148,23 +184,27 @@ def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2):
         who, source, kind, free = head.read(agent.sentence_states(b["ids"], b["mask"]), b["mask"].float(), b["last_idx"])
         read = read + type_loss((who, source, kind), b, enc.doer_mask([s for *_, s in group], b["ids"].size(1))) * len(group)
         n += len(group)
-        add, forget = head.change(*b["record"].unbind(-1), free)
+        if name_debt:
+            debt = torch.tensor([float(s.tag == "debt") for *_, s in group], device=enc.device)
+            read = read + name_debt * (free[:, 0] - 0.7 * debt).square().sum()
         g = head.shares(who, b["mask"].float(), b["record"][:, 1])
         u = agent.key(b["ids"])
         for t in range(T):
             js = [j for j, (_, tt, s) in enumerate(group) if tt == t and s.record]
             if js:
                 rows, j = (torch.tensor(x, device=enc.device) for x in ([group[j][0] for j in js], js))
-                changes[t].append((rows, u[j], g[j], add[j], forget[j]))
+                changes[t].append((rows, u[j], g[j], *b["record"][j].unbind(-1), free[j]))
     seen = []  # the memories before each step
     for t in range(T):
         seen.append(W)
         for rows, *change in changes[t]:
             W = W.index_add(0, rows, head.delta(*change, W[rows]))
-    out = []
+    out, short = [], torch.zeros((), device=enc.device)
     for group in by_length(asked, length, parts):
         b = enc.batch([s for *_, s in group])
         Wd = torch.stack([seen[t][i] for i, t, _ in group])
+        if shortcut is not None:
+            short = short + shortcut(agent.key(b["ids"]), Wd, b) / len(asked)
         logits, _, _, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wd, write=False,
                                      return_hidden=True)
         kl = None
@@ -172,7 +212,7 @@ def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2):
             pick = torch.randperm(len(group), device=enc.device)[: max(1, round(kl_share * len(group)))]
             kl = lm_kl(agent, {k: v[pick] for k, v in b.items() if torch.is_tensor(v)}, h[pick], Wd[pick])
         out.append((logits.masked_fill(~b["cand_mask"], -1e9), b, kl))
-    return out, W, read / max(1, n)
+    return out, W, read / max(1, n), short
 
 
 def main():
@@ -189,11 +229,17 @@ def main():
     g.add_argument("--concept_dim", type=int, default=8)
     g.add_argument("--state_channels", type=int, default=4)
     g.add_argument("--code_dim", type=int, default=8192)
+    g.add_argument("--all_words", action="store_true", help="random codes, and every word reads memory (milestone 1); else only "
+                                                            "the listed names have a place in it, a row of W each")
     g.add_argument("--gate_rank", type=int, default=64)
     g.add_argument("--read_hidden", type=int, default=64)
     g.add_argument("--update", default="fixed", choices=("fixed", "table"), help="how memory changes: the formula, or a trained "
                                                                                "table (store.py)")
     g.add_argument("--copies", type=int, default=1, help="paces of forgetting in the table (concept_dim: 6 for each, and the free rest)")
+    g.add_argument("--look", type=int, default=0, help="the table also weighs a sentence by what is known of the person: width "
+                                                        "of that net (0: off)")
+    g.add_argument("--look_noise", type=float, default=0.1, help="training: noise on the numbers it sees")
+    g.add_argument("--free_keep", default="", help="what each free number keeps, e.g. 0.7,0.9,0.97,0.99 (default: as the formula)")
     g.add_argument("--keep", type=float, help="what the formula keeps (default: the labels' own LABEL_DECAY)")
     g.add_argument("--no_bos", action="store_true", help="the base has no start token")
     g.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer")
@@ -205,6 +251,8 @@ def main():
     g.add_argument("--read_lr_mult", type=float, default=0.3, help="learning rate of reading sentences (the write head), "
                                                                    "relative to --lr: its inputs are wide, so its steps are big")
     g.add_argument("--table_lr_mult", type=float, default=10.0, help="learning rate of the table, relative to --lr")
+    g.add_argument("--shortcut", type=float, default=0.0, help="weight of a small network's answers from the numbers kept "
+                                                              "(Shortcut), so that the update learns without the LM's noise")
     g.add_argument("--lm_kl", type=float, default=0.3, help="weight of the language-preservation KL")
     g.add_argument("--lm_kl_delay", type=int, default=800, help="step the KL starts ramping in, over 300 steps")
     g.add_argument("--kl_share", type=float, default=0.33, help="share of the decisions that get the KL")
@@ -215,7 +263,7 @@ def main():
                    help="chance that a step's drives rest at 0 (all, and each one alone)")
     g.add_argument("--hungry_trade", type=float, default=0.4,
                    help="share of trades with a known person under strong hunger (memory must veto it)")
-    g.add_argument("--label_rule", default="0.5,2,0.5", help="LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE]")
+    g.add_argument("--label_rule", default="0.5,2,0.5", help="LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE[,BETRAYAL]]")
     g.add_argument("--long_rows", type=int, default=7, help="lives per step that are windows of long lives (LongLife); their "
                                                             "memory goes on from the last window, gradients do not")
     g.add_argument("--long_len", default="100,3000", help="a long life's length range in steps")
@@ -229,6 +277,11 @@ def main():
                                               "(bank.py), and the shares of the events that are such")
     g.add_argument("--reworded", default="", help="FILE,SHARE: tell that share of the plain deeds in the words of a "
                                                   "paraphrase.py --make --split train file")
+    g.add_argument("--opinions", default="", help="SHARE,FILE,...: that share of the short lives are histories a big model judged "
+                                                  "(opinions.py), with its answers as labels")
+    g.add_argument("--debt", default="", help="N,FILE: that many of the short lives end with a claim, half of them by someone you owe "
+                                              "(debt.py)")
+    g.add_argument("--debt_named", type=float, default=0.0, help="weight of telling the first free number what a debt is: the ceiling")
     g = ap.add_argument_group("speech (experimental: sequence-level distillation, teacher_llm.py)")
     g.add_argument("--distill", type=float, default=0.0, help="weight of the cross-entropy of the teacher's words")
     g.add_argument("--seq_distill", help="a teacher_llm.py pool: lives are drawn from it")
@@ -255,12 +308,14 @@ def main():
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     bos=not args.no_bos, code_dim=args.code_dim, gate_rank=args.gate_rank, read_hidden=args.read_hidden,
-                    update=args.update, copies=args.copies, keep=args.keep or world.LABEL_DECAY,
+                    update=args.update, copies=args.copies, look=args.look, look_noise=args.look_noise,
+                    free_keep=tuple(float(x) for x in args.free_keep.split(",") if x),
+                    keep=args.keep or world.LABEL_DECAY,
                     heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
     agent = NPCAgent(cfg).to(dev)
     if args.init:
         agent.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=False)["heads"], strict=False)
-    agent.know_names(world.full_names())
+    agent.know_names(world.everybody(), only=not args.all_words)
     if not args.no_compile:
         import torch._inductor.config as inductor_config
 
@@ -279,13 +334,27 @@ def main():
     acting = [p for n, p in named if not n.startswith("write_head.")]
     reading = [p for n, p in named if n.startswith("write_head.") and ".table_" not in n]
     table = [p for n, p in named if ".table_" in n]
+    shortcut = Shortcut(cfg.concept_dim, cfg.state_dim, len(world.CANDS), enc.n_cand).to(dev) if args.shortcut else None
     groups = [{"params": acting}] + ([{"params": reading, "lr": args.lr * args.read_lr_mult}] if reading else [])
     groups += [{"params": table, "lr": args.lr * args.table_lr_mult}] if table else []
+    groups += [{"params": shortcut.parameters(), "lr": args.lr * 2}] if shortcut else []
     opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
     )
     pool = torch.load(args.seq_distill, weights_only=False) if args.seq_distill else None
+    judged, n_judged, owing, n_owing = [], 0, [], 0
+    if args.debt:
+        from dragonfly.npc.debt import lives_of as debt_lives
+
+        n_owing, path = int(args.debt.split(",")[0]), args.debt.split(",")[1]
+        owing = [life for pair in debt_lives(path, "train") for life in pair]
+    if args.opinions:
+        from dragonfly.npc.opinions import lives_of
+
+        share, *files = args.opinions.split(",")
+        judged = lives_of(files, "train")
+        n_judged = round(float(share) * (args.batch_size - (args.long_rows if not args.long_pool else 0)))
     lp = torch.load(args.long_pool, weights_only=False) if args.long_pool else None
     lo, hi = map(int, args.long_len.split(","))
     longs = [] if lp else [world.LongLife(rng, rng.randint(lo, hi)) for _ in range(args.long_rows)]
@@ -303,8 +372,10 @@ def main():
             pick = rng.sample(range(len(pool["lives"])), n_short)
             lives, items = [pool["lives"][i] for i in pick], [pool["items"][i] for i in pick]
         else:
-            lives = [world.sample_life(rng, args.k_steps, "train") for _ in range(n_short)]
-            items = [None] * n_short
+            pick = rng.sample(judged, n_judged) if judged else []
+            lives = [life for life, _ in pick] + rng.sample(owing, n_owing)
+            lives += [world.sample_life(rng, args.k_steps, "train") for _ in range(n_short - len(lives))]
+            items = [rng.choice(said) if said else None for _, said in pick] + [None] * (n_short - len(pick))
         if lp:
             for r in range(n_long):
                 if lp["resets"][r][it]:
@@ -313,8 +384,9 @@ def main():
             items += [row[it] for row in lp["items"]]
         else:
             lives += [L.window(rng, args.k_steps) for L in longs]
-        out, W_end, read = train_pass(agent, enc, lives, torch.cat([agent.init_W(n_short, dev), W_long]),
-                                      kl_share=args.kl_share if w_kl > 0 else 0.0)
+        out, W_end, read, short = train_pass(agent, enc, lives, torch.cat([agent.init_W(n_short, dev), W_long]),
+                                             kl_share=args.kl_share if w_kl > 0 else 0.0, shortcut=shortcut,
+                                             name_debt=args.debt_named)
         W_long = W_end[n_short:].detach().clone()
         for j, L in enumerate(longs):
             if L.left <= 0:
@@ -326,14 +398,14 @@ def main():
             dist = seq_distill_loss(agent, enc.tok, [items[i] for i in idx], W_end[idx])
         ce, n_lab, kl, acc = 0.0, sum(len(b["label"]) for _, b, _ in out), 0.0, {}
         for logits, b, k in out:
-            ce = ce + F.cross_entropy(logits, b["label"], reduction="sum") / n_lab
+            ce = ce + F.cross_entropy(logits, b["target"], reduction="sum") / n_lab
             kl = kl + (k / len(out) if k is not None else 0.0)
             for tag, hit in zip(b["tags"], (logits.argmax(1) == b["label"]).tolist()):
                 a = acc.setdefault(tag, [0, 0])
                 a[0] += hit
                 a[1] += 1
         opt.zero_grad(set_to_none=True)
-        (ce + read.sum() + w_kl * kl + args.distill * dist).backward()
+        (ce + read.sum() + w_kl * kl + args.distill * dist + args.shortcut * short).backward()
         for ps in (acting, reading, table):
             torch.nn.utils.clip_grad_norm_(ps, 1.0)
         opt.step()
@@ -343,6 +415,7 @@ def main():
                    "acc": {k: round(h / n, 2) for k, (h, n) in sorted(acc.items())},
                    "read": [round(x, 3) for x in read.tolist()],  # per lived sentence: whose name, what source, what kind
                    "kl": round(float(kl), 4), "distill": round(float(dist.detach()), 4),
+                   "shortcut": round(float(short.detach()), 4),
                    "sec": round(time.time() - t0, 1), "mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}
             if table:  # per copy: what a deed / a rumour / something seen leaves of the deeds, and of the second-hand news
                 row["keeps"] = [[[round(x, 2) for x in c] for c in s] for s in agent.write_head.table_keep.sigmoid().tolist()]

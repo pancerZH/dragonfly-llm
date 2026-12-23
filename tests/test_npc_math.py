@@ -38,7 +38,7 @@ def test_a_write_is_affine_in_the_memory():
     W = torch.randn(5, C, K)
     new, g, _ = w.write(h, u, mask, last, W, record)
     free = w.read(h, mask, last)[3]
-    add, forget = w.change(*record.unbind(-1), free)
+    add, forget = w.types(*record.unbind(-1), free)
     A = torch.einsum("bt,bti,btj->bij", g, u, u)
     a = torch.einsum("bt,bti->bi", g, u)
     assert torch.allclose(new, W - (A @ W) * forget[:, None] + a[:, :, None] * add[:, None], atol=1e-5)
@@ -67,9 +67,9 @@ def test_crosstalk_grows_with_the_people_known_and_not_with_what_happens():
     W, alone, errors = torch.zeros(1, d, K), torch.zeros(n, K), []
     for i in range(6000):
         m = torch.randint(n, (1,))
-        add, forget = w.change(torch.tensor([0]), torch.randint(3, (1,)), torch.zeros(1, K - 6))
-        W += w.delta(names[m][None], torch.ones(1, 1), add, forget, W)
-        alone[m] = alone[m] - forget * alone[m] + add
+        deed = torch.tensor([0]), torch.randint(3, (1,)), torch.zeros(1, K - 6)
+        W += w.delta(names[m][None], torch.ones(1, 1), *deed, W)
+        alone[m] += w.change(*deed, alone[m][None])[0]
         errors.append((names @ W[0] - alone).square().sum(1).mean())
     e = torch.stack(errors)
     law = n / d * (2 / 3) / (1 - w.keep**2) / (1 + w.keep)
@@ -82,8 +82,7 @@ def test_repeating_one_kind_of_news_ends_at_its_size_over_what_is_forgotten():
     for source, size in ((0, 1.0), (1, w.heard), (2, 1.0)):
         r = torch.zeros(1, K)
         for _ in range(60):
-            add, forget = w.change(torch.tensor([source]), torch.tensor([1]), torch.zeros(1, K - 6))
-            r = r - forget * r + add
+            r = r + w.change(torch.tensor([source]), torch.tensor([1]), torch.zeros(1, K - 6), r[None])[0]
         assert torch.allclose(r[0, 1 + 3 * (source > 0)], torch.tensor(size / (1 - w.keep)))
 
 
@@ -109,9 +108,7 @@ def test_the_six_numbers_decide_like_the_stance_rule_after_any_history(monkeypat
     for _ in range(2000):
         acts, r = [rng.choice(["", "~", "^"]) + rng.choice(V.KINDS) for _ in range(rng.randint(1, 8))], torch.zeros(1, K)
         for a in acts:
-            source, kind = (torch.tensor([x]) for x in record_type(a))
-            add, forget = w.change(source, kind, torch.zeros(1, K - 6))
-            r = r - forget * r + add
+            r = r + w.change(*(torch.tensor([x]) for x in record_type(a)), torch.zeros(1, K - 6), r[None])[0]
         k, c, v = (torch.tensor([1.0, 1.0, 2.0]) * (r[0, :3] + 0.7 * r[0, 3:6])).tolist()
         if min(abs(k - 1.5 * c), abs(k - 1.5 * v), abs(v - 1.5 * k), abs(v - c), abs(v - k)) < 1e-4:
             continue

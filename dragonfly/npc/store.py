@@ -25,9 +25,19 @@ With `update = "table"` how long things are kept is learned instead (docs/math-m
 the size of hearsay next to something seen. At the start no source is special: all leave START[copy] of everything. The size
 of a write is not trained, as the read divides it out, and the kinds share their keeps: a table with a number for
 everything lost its slots in training.
+
+The free numbers are what a sentence says beyond its type, as training wants it (debt.py: that you owe them something). Each may
+have its own pace (`free_keep`), fixed and different, so that they do not turn into one another during training.
+
+With `look` a sentence is also weighed by what is known of the person: being hurt by a friend can count for more than being hurt
+by a cheat. The size of the write is multiplied by exp(LOOK * tanh(net(r))), between 1/4 and 4 and 1 before training, so
+impressions stay bounded and a wrong one still fades. Only the store looks, at one person's numbers and after the sentence has
+been read: the base reads every sentence without memory (3.4).
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 import torch.nn as nn
@@ -37,6 +47,7 @@ SOURCES = ("own", "heard", "seen")
 KINDS = ("kind", "cheat", "violent")  # village.KINDS; the fourth answer is "nothing"
 NOTHING = len(KINDS)
 SLOTS = 2 * len(KINDS)
+LOOK = math.log(4)  # how far the sight of a person can scale a write, up or down
 START = {1: (0.5,), 2: (0.5, 0.9), 3: (0.3, 0.7, 0.95)}  # what the copies keep before training
 
 
@@ -49,7 +60,9 @@ def record_type(record):
 
 class ExactWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, rank: int = 64, keep: float = 0.5, heard: float = 5 / 7,
-                 skip: int = 0, caution: float = 2.0, update: str = "fixed", copies: int = 1):
+                 skip: int = 0, caution: float = 2.0, update: str = "fixed", copies: int = 1,
+                 look: int = 0, look_noise: float = 0.0,
+                 free_keep: tuple = ()):
         super().__init__()
         assert concept_dim >= SLOTS * copies and (copies == 1 or update == "table")
         self.d_model, self.rank, self.keep, self.heard = d_model, rank, keep, heard
@@ -62,12 +75,19 @@ class ExactWriteHead(nn.Module):
         self.source = nn.Linear(2 * d_model, len(SOURCES))
         self.kind = nn.Linear(2 * d_model, len(KINDS) + 1)
         self.free = nn.Linear(2 * d_model, concept_dim - SLOTS * copies)
-        assert update in ("fixed", "table")
+        n_free = concept_dim - SLOTS * copies
+        assert len(free_keep) in (0, n_free)
+        self.free_keep = free_keep or (keep,) * n_free
+        assert update in ("fixed", "table") and not (look and update == "fixed")
         self.update, self.copies = update, copies
+        self.look, self.look_noise = look, look_noise  # width of the net (0: off); training: noise on the numbers it sees
         if update == "table":
             start = torch.tensor(START[copies]).logit()
             self.table_keep = nn.Parameter(start[:, None].repeat(len(SOURCES), 1, 2))  # (source, copy, own | second), logits
             self.table_heard = nn.Parameter(torch.zeros(copies))  # log size
+        if look:
+            self.table_look = nn.Linear(SLOTS * copies, look)
+            self.table_gain = nn.Parameter(torch.zeros(len(SOURCES), len(KINDS), look))
         nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
         for p in (self.gate_tok.weight, self.point_k.weight, self.pool.weight, self.point_q.bias):
             nn.init.zeros_(p)
@@ -87,7 +107,23 @@ class ExactWriteHead(nn.Module):
         free = free * torch.rsqrt(1.0 + free.square().sum(-1, keepdim=True))
         return who.masked_fill(~words, -1e4), self.source(x), self.kind(x), free
 
-    def change(self, source, kind, free):
+    def change(self, source, kind, free, r):
+        """How one sentence of this type changes the numbers kept, r (B, n, k) -> (B, n, k)."""
+        add, forget = self.types(source, kind, free)
+        add = add[:, None]
+        if self.look:
+            add = add * self.gain(source, kind, r)
+        return add - forget[:, None] * r
+
+    def gain(self, source, kind, r):
+        """How much more or less a sentence of this type counts for someone of whom r is known: (B, n, 1)."""
+        r = r[..., : SLOTS * self.copies]
+        if self.training and self.look_noise:
+            r = r + self.look_noise * torch.randn_like(r)
+        out = self.table_gain[source, kind.clamp_max(NOTHING - 1)]
+        return (LOOK * torch.tanh(torch.einsum("bnh,bh->bn", F.gelu(self.table_look(r)), out))).exp()[..., None]
+
+    def types(self, source, kind, free):
         """What one sentence adds and how much of the old it takes away, per number kept: (B, k) each."""
         second, some = source > 0, kind < NOTHING
         slot = kind.clamp_max(NOTHING - 1) + len(KINDS) * second
@@ -95,13 +131,17 @@ class ExactWriteHead(nn.Module):
             size = torch.where((source == SOURCES.index("heard"))[:, None], self.table_heard.exp(), 1.0)  # (B, copies)
             add = torch.cat([(F.one_hot(slot, SLOTS)[:, None] * size[..., None]).flatten(1), free], -1)
             forget = torch.sigmoid(-self.table_keep[source]).repeat_interleave(len(KINDS), -1).flatten(1)
-            forget = F.pad(forget, (0, free.size(1)), value=1.0 - self.keep)
+            forget = torch.cat([forget, self.free_forget(free)], -1)
             return add * some[:, None], forget * some[:, None]
         size = torch.where(source == SOURCES.index("heard"), self.heard, 1.0)
         add = torch.cat([F.one_hot(slot, SLOTS) * size[:, None], free], -1)
         forget = torch.full_like(add, 1.0 - self.keep)
         forget[:, : len(KINDS)] *= (~second)[:, None]
+        forget[:, SLOTS:] = self.free_forget(free)
         return add * some[:, None], forget * some[:, None]
+
+    def free_forget(self, free):
+        return torch.tensor([1.0 - k for k in self.free_keep[: free.size(1)]], device=free.device).expand_as(free)
 
     def write(self, h, u, mask, last_idx, W, record=None):
         """New W, what each token got of the write (the name: 1), and the logits (who, source, kind). `record` (B, 2):
@@ -112,9 +152,8 @@ class ExactWriteHead(nn.Module):
             k = torch.where(kind[:, :NOTHING].amax(-1) > kind[:, NOTHING] + self.caution, k, NOTHING)
         else:
             s, k = record.unbind(-1)
-        add, forget = self.change(s, k, free)
         g = self.shares(who, mask, k)
-        return W + self.delta(u, g, add, forget, W), g, (who, source, kind)
+        return W + self.delta(u, g, s, k, free, W), g, (who, source, kind)
 
     @staticmethod
     def shares(who, mask, kind):
@@ -127,6 +166,6 @@ class ExactWriteHead(nn.Module):
         top = g >= (g[:, None] * same).amax(2)
         return g * (top & ~(same & top[:, None]).tril(-1).any(2))
 
-    @classmethod
-    def delta(cls, u, g, add, forget, W):
-        return torch.bmm(u.transpose(1, 2), cls.once(u, g)[..., None] * (add[:, None] - forget[:, None] * torch.bmm(u, W)))
+    def delta(self, u, g, source, kind, free, W):
+        """The change of W: the words' own rows move by `change`, as far as the sentence is about them."""
+        return torch.bmm(u.transpose(1, 2), self.once(u, g)[..., None] * self.change(source, kind, free, torch.bmm(u, W)))

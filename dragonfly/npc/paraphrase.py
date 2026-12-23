@@ -64,11 +64,9 @@ def make(args):
 
 def evaluate(args):
     from dragonfly.npc.eval_village import rs, run, summarize
-    from dragonfly.npc.model import NPCAgent
-    from dragonfly.npc.train import Encoder, make_tokenizer
+    from dragonfly.npc.train import load_tested
 
-    agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
+    agent, enc = load_tested(args)
     items = json.load(open(args.events))
     rng = random.Random(11)
     lives = {"template": [], "reworded": []}
@@ -90,13 +88,15 @@ def evaluate(args):
 
 
 def main():
+    from dragonfly.npc.train import model_args
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", help="write reworded held-out events here (needs the chat server)")
     ap.add_argument("--split", default=SP, choices=("train", SP, "bank"),
                     help="--make: whose names and deeds (bank: bank.py's test deeds)")
     ap.add_argument("--bank", help="bank.py's file")
     ap.add_argument("--n", type=int, default=600)
-    ap.add_argument("--ckpt")
+    model_args(ap, required=False)
     ap.add_argument("--events", default="runs/npc/paraphrase-events.json")
     ap.add_argument("--out")
     args = ap.parse_args()

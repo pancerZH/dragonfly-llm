@@ -29,8 +29,7 @@ import torch.nn.functional as F
 
 from dragonfly.npc import village as V
 from dragonfly.npc.crowd import SP, Z, logits_of, make_crowd
-from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer
+from dragonfly.npc.train import load_tested, model_args
 
 OPT = ("greet", "avoid", "flee")  # = KINDS order: kind, cheat, violent
 LAMBDAS = (0.0, 0.25, 0.5, 0.7, 0.85, 1.0)
@@ -178,7 +177,7 @@ def drift(rows, streams):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
+    model_args(ap)
     ap.add_argument("--agents", type=int, default=8)
     ap.add_argument("--T", type=int, default=4000)
     ap.add_argument("--P", type=int, default=20)
@@ -186,8 +185,7 @@ def main():
     ap.add_argument("--seed", type=int, default=202)
     ap.add_argument("--out")
     args = ap.parse_args()
-    agent, _ = NPCAgent.load(args.ckpt, "cuda")
-    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
+    agent, enc = load_tested(args)
     streams, _ = make_crowd(random.Random(args.seed), args.agents, args.T, args.P, 500, 0.1, 0.2, 0.15, 4)
     rows = record(agent, enc, streams, args.every)
     res = {"ckpt": args.ckpt, "args": vars(args), "steps": step_moves(rows), "flips": flips(rows),

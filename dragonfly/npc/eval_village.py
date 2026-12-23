@@ -28,8 +28,7 @@ import random
 import torch
 
 from dragonfly.npc import village as V
-from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer, run_lives
+from dragonfly.npc.train import load_tested, model_args, run_lives
 
 SP = "test"
 Z = (0.0, 0.0, 0.0)
@@ -185,7 +184,7 @@ def lm_kl_report(agent, enc, rng, cap_lists):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
+    model_args(ap)
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--n", type=int, default=240)
     ap.add_argument("--icl", action="store_true")
@@ -195,8 +194,7 @@ def main():
     args = ap.parse_args()
     for k in V.KINDS:
         V.ACTIONS[k]["test"] = V.ACTIONS[k][args.actions]
-    agent, _ = NPCAgent.load(args.ckpt)
-    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
+    agent, enc = load_tested(args)
     rng = random.Random(args.seed)
     n = args.n
     sets = {

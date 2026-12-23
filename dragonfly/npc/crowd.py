@@ -21,8 +21,7 @@ from dataclasses import dataclass
 import torch
 
 from dragonfly.npc import village as V
-from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer
+from dragonfly.npc.train import load_tested, model_args
 
 SP = "test"
 Z = (0.0, 0.0, 0.0)
@@ -191,7 +190,7 @@ def report(probes, hits):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
+    model_args(ap)
     ap.add_argument("--agents", type=int, default=48)
     ap.add_argument("--T", type=int, default=400)
     ap.add_argument("--P", type=int, default=20, help="village size per agent (of the held-out names)")
@@ -217,8 +216,7 @@ def main():
     if args.all_names:
         V.TEST_NAMES = list(V.NAMES)
     dev = args.device
-    agent, _ = NPCAgent.load(args.ckpt, dev)
-    enc = Encoder(make_tokenizer(agent.cfg), dev, V.CANDS)
+    agent, enc = load_tested(args, dev)
     streams, probes = make_crowd(random.Random(args.seed), args.agents, args.T, args.P, args.every, args.p_event,
                                  args.p_mention, args.p_change, args.k_known)
     res = {"ckpt": args.ckpt, "args": vars(args), "n_probes": len(probes),

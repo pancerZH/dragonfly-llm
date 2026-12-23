@@ -133,7 +133,7 @@ def generate(agent, tok, texts, W, state, max_new, gen, temp):
         ids = torch.tensor([s + [tok.pad_token_id] * (L - len(s)) for s in seqs], device="cuda")
         mask = torch.tensor([[1] * len(s) + [0] * (L - len(s)) for s in seqs], device="cuda")
         last = mask.sum(1) - 1
-        _, _, _, h = agent.step(ids, mask, last, ids[:, :1], state, W, write=False, return_hidden=True)
+        _, _, _, h = agent.step(ids, mask, last, ids[:, :1], state, W, write=False, return_hidden=True, speak=True)
         logits = agent.lm.lm_head(h[torch.arange(len(seqs), device="cuda"), last]).float()
         nxt = torch.multinomial(F.softmax(logits / temp, -1), 1, generator=gen)[:, 0].tolist()
         for n, x in zip(new, nxt):

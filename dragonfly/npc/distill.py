@@ -54,7 +54,7 @@ def seq_distill_loss(agent, tok, items, W):
     C = [tok(c, add_special_tokens=False)["input_ids"] for _, c, _ in items]
     ids, mask = _pad([pre + p + c for p, c in zip(P, C)], tok.pad_token_id)
     state = torch.tensor([s for _, _, s in items], device="cuda", dtype=torch.float)
-    h = agent.step(ids, mask, mask.sum(1) - 1, ids[:, :1], state, W, write=False, return_hidden=True)[3]
+    h = agent.step(ids, mask, mask.sum(1) - 1, ids[:, :1], state, W, write=False, return_hidden=True, speak=True)[3]
     rows = [i for i, c in enumerate(C) for _ in c]
     pos = [len(pre) + len(p) - 1 + j for p, c in zip(P, C) for j in range(len(c))]
     tgt = torch.tensor([x for c in C for x in c], device="cuda")

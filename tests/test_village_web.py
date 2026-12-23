@@ -46,9 +46,7 @@ def test_the_page_keeps_the_same_six_numbers_as_the_store():
     want = torch.zeros(len(acts), SLOTS)
     for i, row in enumerate(acts):
         for a in row:
-            source, kind = (torch.tensor([x]) for x in record_type(a))
-            add, forget = head.change(source, kind, torch.zeros(1, 0))
-            want[i] = want[i] - forget[0] * want[i] + add[0]
+            want[i] += head.change(*(torch.tensor([x]) for x in record_type(a)), torch.zeros(1, 0), want[None, i:i + 1])[0, 0]
     got = node(f"import {{ keptOf }} from 'file://{ENGINE}/rule.js'; import fs from 'node:fs';"
                "console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(keptOf)))", acts)
     assert torch.allclose(torch.tensor(got), want, atol=1e-5)
@@ -96,7 +94,7 @@ def test_the_village_speaks_sentences_the_model_was_trained_or_tested_on():
     assert set(sum(t["MEET"].values(), [])) <= set(flat(V.MEET)) and set(t["TRADE"]) <= set(flat(V.TRADE))
     assert set(t["INN"]) <= set(flat(V.INN)) and set(t["FOODS"]) <= set(flat(V.FOODS))
     assert {s["en"] for s in t["NEUTRAL"]} <= set(flat(V.NEUTRAL)) and {s["en"] for s in t["DISTRACT"]} <= set(flat(V.DISTRACT))
-    assert {k: tuple(v) for k, v in t["OPTIONS"].items()} == V.CANDS and set(t["names"]) <= set(V.NAMES)
+    assert {k: tuple(v) for k, v in t["OPTIONS"].items()}.items() <= V.CANDS.items() and set(t["names"]) <= set(V.NAMES)
 
 
 def test_the_backend_answers_the_calls_of_the_page(monkeypatch):

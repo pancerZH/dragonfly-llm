@@ -57,7 +57,7 @@ def main():
     torch.cuda.reset_peak_memory_stats()
     lives = [V.sample_life(rng, 16, "train") for _ in range(args.batch_size)]
     t = time.time()
-    out, _, read = train_pass(agent, enc, lives, agent.init_W(len(lives), "cuda"), kl_share=0.33)
+    out, _, read, _ = train_pass(agent, enc, lives, agent.init_W(len(lives), "cuda"), kl_share=0.33)
     (read.sum() + sum(lg.logsumexp(1).mean() + kl for lg, _, kl in out)).backward()
     torch.cuda.synchronize()
     print("eager training step %.2fs  peak %.1f GB  grads ok: %s" % (

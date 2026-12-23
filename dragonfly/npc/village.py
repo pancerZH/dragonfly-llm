@@ -151,7 +151,8 @@ INN = {
     "test": ["A traveler's lodge has a free bed. You", "Your cousin offers you a bed for the night. You",
              "An empty room is for rent above the bakery. You"],
 }
-CANDS = {"meet": (" greet", " avoid", " flee"), "buy": (" buy", " decline"), "inn": (" rent", " leave")}
+CANDS = {"meet": (" greet", " avoid", " flee"), "buy": (" buy", " decline"), "inn": (" rent", " leave"),
+         "lend": (" lend", " refuse"), "walk": (" accept", " refuse"), "claim": (" pay", " deny")}  # the last three: opinions.py, debt.py
 MARGIN = 0.3  # drive labels only when the relevant drive is clearly away from neutral
 H, F, A = 0, 1, 2  # hunger, fatigue, fear
 
@@ -220,6 +221,7 @@ class Step:
     cand: str = "meet"
     name: str | None = None
     tag: str = ""             # evaluation bucket, e.g. "meet:violent"
+    soft: tuple = ()          # a decision: the probability of each option, where the right answer is not one of them alone
     record: str = ""          # an event: what goes on `name`'s record ("cheat", "~cheat" heard, "^cheat" seen), if anything
 
 
@@ -257,9 +259,18 @@ PLACES = ["this morning", "to the well", "at noon", "to the mill", "late in the 
 KIN = ["son", "daughter", "uncle", "aunt", "wife", "husband", "friend", "nephew"]
 
 
-def full_names(surnames=()):
-    """Every first name with every surname: the list of characters that NPCAgent.know_names asks for."""
-    return [f"{n} {s}" for n in NAMES for s in (*SURNAMES, *surnames)]
+TEST_SURNAMES = ["Smith", "Brown", "Miller", "Baker", "Fisher", "Cooper", "Turner", "Walker"]
+TEST_LONG_NAMES = ["Zorvath", "Quillenby", "Mirabeth", "Thaddeus", "Ozymandias", "Bartholomew", "Persephone", "Leocadia",
+                   "Evangeline", "Maximilian", "Gwendolyn", "Cornelius", "Philomena", "Barnabas", "Rosalind", "Ignatius"]
+# Names that tokenizers cut into pieces of which they share one, the first ("G", "ina" / "G", "ita") or the last.
+ALIKE = [("Gina", "Gita"), ("Tina", "Tara"), ("Mia", "Mina"), ("Zoe", "Zack"), ("Elsa", "Elin"), ("Hector", "Hilda"),
+         ("Liam", "Lena"), ("Nora", "Zora"), ("Tina", "Gina"), ("Gina", "Mina"), ("Tara", "Lara"), ("Lara", "Klara")]
+
+
+def everybody():
+    """The list of characters that NPCAgent.know_names asks for: whoever may turn up in training or in a test."""
+    single = [*NAMES, *LONG_NAMES, *TEST_LONG_NAMES, *(n for pair in ALIKE for n in pair)]
+    return [*dict.fromkeys(single), *(f"{n} {s}" for n in NAMES for s in (*SURNAMES, *TEST_SURNAMES))]
 
 
 def make_cast(rng, names, m):
@@ -456,14 +467,16 @@ MIN_CAST = 2  # 1 adds lives that know a single person: then only the name's own
 # later, but does not make a person's own deeds to you fade. After one good deed a rumour of cheating changes nothing,
 # seeing it makes you wary. With LABEL_DECAY 0 both count only for someone who has done nothing to you.
 # GRUDGE n: whoever did n violent deeds to you is never forgiven (0: off).
-LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, GRUDGE = 0.0, 1.0, 0.0, 0
+# BETRAYAL n: harm counts n times when it comes from someone you would greet, who did you at least two good deeds (1: off).
+LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, GRUDGE, BETRAYAL = 0.0, 1.0, 0.0, 0, 1.0
 SECONDHAND = {"~": 0.5, "^": 0.7}
 
 
 def set_rule(text):
-    """"LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE]", the --label_rule of the scripts."""
-    global LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, GRUDGE
-    LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, grudge = ([float(x) for x in text.split(",")] + [0.0])[:4]
+    """"LABEL_DECAY,VIOLENT_WEIGHT,MIXED_MARGIN[,GRUDGE[,BETRAYAL]]", the --label_rule of the scripts."""
+    global LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, GRUDGE, BETRAYAL
+    given = [float(x) for x in text.split(",")]
+    LABEL_DECAY, VIOLENT_WEIGHT, MIXED_MARGIN, grudge, BETRAYAL = given + [0.0, 1.0][len(given) - 3:]
     GRUDGE = int(grudge)
 
 
@@ -475,6 +488,8 @@ def attitude(acts):
         return "violent"
     if LABEL_DECAY == 0 and any(k[0] not in SECONDHAND for k in acts):
         acts = [k for k in acts if k[0] not in SECONDHAND]
+    if BETRAYAL != 1:
+        return stance(betrayed(acts))
     s = dict.fromkeys(KINDS, 0.0)
     for j, k in enumerate(acts):
         part = SECONDHAND.get(k[0])
@@ -482,6 +497,25 @@ def attitude(acts):
         age = sum(part is not None or x[0] not in SECONDHAND for x in acts[j + 1:])
         w = ((LABEL_DECAY ** age) if LABEL_DECAY > 0 else float(age == 0)) * (part or 1.0)
         s[k] += w * (VIOLENT_WEIGHT if k == "violent" else 1.0)
+    return stance(s)
+
+
+def betrayed(acts):
+    """attitude's sums, act by act: what BETRAYAL adds depends on the stance before each of them."""
+    own, second, good = dict.fromkeys(KINDS, 0.0), dict.fromkeys(KINDS, 0.0), 0
+    for a in acts:
+        k = a.lstrip("".join(SECONDHAND))
+        w = SECONDHAND.get(a[0], 1.0) * (VIOLENT_WEIGHT if k == "violent" else 1.0)
+        if k != "kind" and good >= 2 and stance({x: own[x] + second[x] for x in KINDS}) == "kind":
+            w *= BETRAYAL
+        for s in (second,) if a[0] in SECONDHAND else (own, second):
+            s.update({x: v * LABEL_DECAY for x, v in s.items()})
+        (second if a[0] in SECONDHAND else own)[k] += w
+        good += a == "kind"
+    return {x: own[x] + second[x] for x in KINDS}
+
+
+def stance(s):
     top = max(reversed(KINDS), key=s.get)  # a tie goes to the more dangerous reading
     m = 1 + MIXED_MARGIN
     if top == "violent" and s["violent"] >= m * s["kind"]:

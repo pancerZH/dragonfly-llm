@@ -10,6 +10,7 @@ run() { local out=$1; shift; "$@" --ckpt $C --out $O/$out.json > $O/$out.log 2>&
 run village   $P.eval_village --seed 102                                                  # one-shot memory, drives, identity
 run people    $P.people --bank data/npc/bank.json --label_rule $RULE                  # who did it, hearsay, witnessed deeds
 run kept      $P.kept --bank data/npc/bank.json --label_rule $RULE                    # how long it remembers, told from decisions
+run stress    $P.stress --bank data/npc/bank.json --label_rule $RULE                  # small talk, and an old village
 run reworded  $P.paraphrase --events runs/npc/paraphrase-events-clean.json                # hand-written deeds, reworded
 run reworded2 $P.paraphrase --events runs/npc/paraphrase-bank.json                        # 597 unseen deeds, reworded
 W="--memory_only --label_rule $RULE"

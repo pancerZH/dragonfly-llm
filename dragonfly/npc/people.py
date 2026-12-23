@@ -22,13 +22,10 @@ from collections import Counter
 
 from dragonfly.npc import village as V
 from dragonfly.npc.eval_village import rs, run, summarize
-from dragonfly.npc.model import NPCAgent
-from dragonfly.npc.train import Encoder, make_tokenizer
+from dragonfly.npc.train import load_tested, model_args
 
 SP = "test"
-MULTI = ["Zorvath", "Quillenby", "Mirabeth", "Thaddeus", "Ozymandias", "Bartholomew", "Persephone", "Leocadia",
-         "Evangeline", "Maximilian", "Gwendolyn", "Cornelius", "Philomena", "Barnabas", "Rosalind", "Ignatius"]
-SURN = ["Smith", "Brown", "Miller", "Baker", "Fisher", "Cooper", "Turner", "Walker"]
+MULTI, SURN, ALIKE = V.TEST_LONG_NAMES, V.TEST_SURNAMES, V.ALIKE
 TRAIT = {
     "kind": ["Everyone says {n} is the kindest soul in the village.", "{n} is known for helping anyone in need.",
              "{n} has a heart of gold.", "People say {n} never turns away a hungry child."],
@@ -66,11 +63,6 @@ def kinds(rng, m):
 def same_first(r):  # two people share the first name; the surname tells them apart
     f = r.choice(V.TEST_NAMES); a, b = r.sample(SURN, 2); ka, kb = r.sample(V.KINDS, 2)
     return life(r, [(f"{f} {a}", ka), (f"{f} {b}", kb)], ["plain", "plain"], 0)
-
-
-# Names that tokenizers cut into pieces of which they share one, the first ("G", "ina" / "G", "ita") or the last.
-ALIKE = [("Gina", "Gita"), ("Tina", "Tara"), ("Mia", "Mina"), ("Zoe", "Zack"), ("Elsa", "Elin"), ("Hector", "Hilda"),
-         ("Liam", "Lena"), ("Nora", "Zora"), ("Tina", "Gina"), ("Gina", "Mina"), ("Tara", "Lara"), ("Lara", "Klara")]
 
 
 def meet_the_other(r, pair):  # one of two people did something: the other is a stranger, calm: greet
@@ -238,19 +230,15 @@ def relation(agent, enc, n_lives):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", required=True)
+    model_args(ap)
     ap.add_argument("--n", type=int, default=240, help="lives per test")
     ap.add_argument("--bank", help="bank.py's file: adds the tests on its deeds and hearsay")
     ap.add_argument("--label_rule", default="0.5,2,0.5", help="the rule the checkpoint was trained on")
-    ap.add_argument("--words_only", action="store_true", help="do not tell the NPC which full names there are")
     ap.add_argument("--only", default="", help="run only the tests with this text in their name")
     ap.add_argument("--out")
     args = ap.parse_args()
     V.set_rule(args.label_rule)
-    agent, _ = NPCAgent.load(args.ckpt)
-    if not args.words_only:
-        agent.know_names(V.full_names(SURN))
-    enc = Encoder(make_tokenizer(agent.cfg), "cuda", V.CANDS)
+    agent, enc = load_tested(args)
     if args.bank:
         V.load_bank(args.bank)
     res = {}
