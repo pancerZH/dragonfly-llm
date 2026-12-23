@@ -687,15 +687,17 @@ def test_a_judge_labels_what_people_with_a_record_get_and_nothing_else(monkeypat
     from dragonfly.npc import village as V
 
     monkeypatch.setattr(V, "HUNGRY_TRADE", 0.4)
-    lives = []
-    for judge in (None, lambda acts: {"meet": (0.2, 0.5, 0.3), "buy": (0.6, 0.4)}):
-        monkeypatch.setattr(V, "JUDGE", judge)
-        rng = random.Random(3)
-        lives.append([s for _ in range(100) for s in V.sample_life(rng, 16).steps])
-    for a, b in zip(*lives):
-        assert (a.text, a.state, a.name) == (b.text, b.state, b.name)  # the same lives
-        if a.kind in ("market", "inn", "event", "distract", "neutral"):
-            assert a == b
-        elif b.soft:
-            assert b.label == {"meet": 1, "buy": 0}[b.cand] and not (b.cand == "buy" and b.state[V.H] < -V.MARGIN)
-    assert sum(bool(s.soft) for s in lives[1]) > 100
+    p = {"meet": (0.2, 0.5, 0.3), "buy": (0.6, 0.4), "lend": (0.1, 0.9), "walk": (0.7, 0.3)}
+    monkeypatch.setattr(V, "JUDGE", lambda acts: p)
+    rng, asked = random.Random(3), {}
+    for _ in range(100):
+        acts = {}
+        for s in V.sample_life(rng, 16).steps:
+            if s.record:
+                acts.setdefault(s.name, []).append(s.record)
+            full = s.cand == "buy" and s.state[V.H] < -V.MARGIN
+            assert bool(s.soft) == (s.kind in ("meet", "trade") and s.name in acts and not full)
+            if s.soft:
+                assert s.soft == p[s.cand] and s.label == s.soft.index(max(s.soft)) and s.name in s.text
+                asked[s.cand] = asked.get(s.cand, 0) + 1
+    assert set(asked) == set(p) and min(asked.values()) > 30

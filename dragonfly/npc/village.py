@@ -153,6 +153,19 @@ INN = {
 }
 CANDS = {"meet": (" greet", " avoid", " flee"), "buy": (" buy", " decline"), "inn": (" rent", " leave"),
          "lend": (" lend", " refuse"), "walk": (" accept", " refuse"), "claim": (" pay", " deny")}  # the last three: opinions.py, debt.py
+SITUATIONS = {  # what opinions.py asks a big model, name: (options, texts); the first two are the village's own
+    "meet": (("greet", "avoid", "flee"), MEET),
+    "buy": (("buy", "decline"), TRADE),
+    "lend": (("lend", "refuse"), {
+        "train": ["{n} asks you to lend them your cart. You", "{n} asks to borrow a few coins. You",
+                  "{n} needs your best axe for a day. You", "{n} wants to borrow your horse until tomorrow. You"],
+        "test": ["{n} asks if you could lend them your ladder. You", "{n} would like to borrow your savings for a week. You"]}),
+    "walk": (("accept", "refuse"), {
+        "train": ["{n} offers to walk you home through the dark forest. You", "{n} invites you to their house tonight, alone. You",
+                  "{n} asks you to come along to the old mine. You", "{n} offers you a seat in their boat. You"],
+        "test": ["{n} offers to take you over the mountain pass, just the two of you. You",
+                 "{n} invites you to spend the night at their farm. You"]}),
+}
 MARGIN = 0.3  # drive labels only when the relevant drive is clearly away from neutral
 H, F, A = 0, 1, 2  # hunger, fatigue, fear
 
@@ -431,6 +444,14 @@ def judged(step, acts):
     return replace(step, label=p.index(max(p)), soft=p)
 
 
+def varied(rng, split, step, acts):
+    """Half of the meetings with somebody known become one of the JUDGE's other questions."""
+    if JUDGE is None or not acts or rng.random() < 0.5:
+        return step
+    ask = rng.choice(("lend", "walk"))
+    return replace(step, text=" " + rng.choice(SITUATIONS[ask][1][split]).format(n=step.name), cand=ask, tag=ask)
+
+
 def market(rng, split, s):
     label = -1 if abs(s[H]) <= MARGIN else (0 if s[H] > 0 else 1)
     return Step(_t(rng, MARKET, split).format(f=rng.choice(FOODS[split])), "market", s, label, "buy", tag="market")
@@ -557,7 +578,8 @@ def next_step(rng, split, cast, acts, life, act_kind, outsiders=(), p_outsider=0
         n = rng.choice(outsiders) if outsiders and rng.random() < p_outsider else pick_other(rng, cast, life)
         if mixed and rng.random() < TURNS:
             n = rng.choice(mixed)
-        return judged(meet(rng, split, n, attitude(acts.get(n)), s), acts.get(n))  # may be a stranger: fear decides
+        met = meet(rng, split, n, attitude(acts.get(n)), s)  # may be a stranger: fear decides
+        return judged(varied(rng, split, met, acts.get(n)), acts.get(n))
     if r < 0.82:
         if acts and rng.random() < HUNGRY_TRADE:  # memory meets a strong hunger: brutes and cheats are refused
             n = rng.choice(list(acts))       # even when starving, kind people are bought from when hungry
@@ -633,7 +655,8 @@ def few_people(rng, split="train"):
         if rng.random() < 0.5 or i == len(todo) - 1:
             about = n if n in acts and rng.random() < 0.8 else rng.choice(sorted(acts))
             ask = meet if rng.random() < 0.7 else trade
-            life.steps.append(judged(ask(rng, split, about, attitude(acts[about]), train_state(rng)), acts[about]))
+            step = ask(rng, split, about, attitude(acts[about]), train_state(rng))
+            life.steps.append(judged(varied(rng, split, step, acts[about]) if ask is meet else step, acts[about]))
     return life
 
 

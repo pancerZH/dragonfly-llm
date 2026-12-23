@@ -24,20 +24,8 @@ import time
 
 from dragonfly.npc import village as V
 from dragonfly.npc.llm_api import URL, chat, choose, pmap, wait_ready
+from dragonfly.npc.village import SITUATIONS
 
-SITUATIONS = {  # name: (options, texts); the first two are the village's own
-    "meet": (("greet", "avoid", "flee"), V.MEET),
-    "buy": (("buy", "decline"), V.TRADE),
-    "lend": (("lend", "refuse"), {
-        "train": ["{n} asks you to lend them your cart. You", "{n} asks to borrow a few coins. You",
-                  "{n} needs your best axe for a day. You", "{n} wants to borrow your horse until tomorrow. You"],
-        "test": ["{n} asks if you could lend them your ladder. You", "{n} would like to borrow your savings for a week. You"]}),
-    "walk": (("accept", "refuse"), {
-        "train": ["{n} offers to walk you home through the dark forest. You", "{n} invites you to their house tonight, alone. You",
-                  "{n} asks you to come along to the old mine. You", "{n} offers you a seat in their boat. You"],
-        "test": ["{n} offers to take you over the mountain pass, just the two of you. You",
-                 "{n} invites you to spend the night at their farm. You"]}),
-}
 SYSTEM = ("You decide what a villager in a story does. You read what the villager has lived through, oldest first, and what "
           "happens now. The villager is an ordinary person: feelings, memory and good sense, neither a saint nor a machine. "
           "Answer with one word, one of the options.")
