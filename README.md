@@ -122,7 +122,7 @@ pool.save("village-state.pt")
 - *Lived through:* the base reads it, and trained heads name the person it is about, the source (done to the NPC, heard, seen) and the kind of deed (kind, cheating, violent, or nothing). The memory then changes by a **fixed formula**: six numbers per person, where a new deed halves the old ones and hearsay never fades a deed (`store.py`).
 - *Decided on:* every name reads its numbers back into the base's input, and a second matrix adds the drives. How to act on an impression is trained; with an empty memory and drives at rest, the output is bit-identical to the plain LM.
 
-So the model learned to read what happened and to act on what it holds against someone. It did **not** learn how to remember or forgive: that rule is given. Letting it learn the rule is the next research question; [docs/math-model.md](docs/math-model.md) has the theory, [docs/math-model-checks.md](docs/math-model-checks.md) what it was checked against and what went wrong when we tried (both in Chinese).
+So the model learned to read what happened and to act on what it holds against someone. It did **not** learn how to remember or forgive: that rule is given. Letting it learn how long to remember is the first step beyond that (`train.py --update table`: with labels from two other rules, three seeds each came to go by them); [docs/math-model.md](docs/math-model.md) has the theory, [docs/math-model-checks.md](docs/math-model-checks.md) what it was checked against and what went wrong when we tried (both in Chinese).
 
 | Test (held-out names, deeds and wordings) | Right, three seeds |
 |---|---|

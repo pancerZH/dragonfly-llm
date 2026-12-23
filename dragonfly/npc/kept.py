@@ -42,7 +42,8 @@ def agreement(pred, label, only=None):
 
 
 def judge(pred, acts, rule):
-    """Against the labels' rule: all histories, those its latest act alone gets wrong, those milestone 1's rule gets wrong;
+    """Against the labels' rule: all histories, those its latest act alone gets wrong, those milestone 1's rule gets wrong and
+    those it gets right (read the two together: with a grudge the first all ask to flee, so fleeing from everybody would do);
     and the keep (and grudge) of the rule that explains the answers best."""
     label, old = stances(rule, acts), stances(MILESTONE, acts)
     latest = [V.KINDS.index(a[-1].lstrip("~^")) for a in acts]
@@ -51,6 +52,7 @@ def judge(pred, acts, rule):
     best = max(fits, key=fits.get)
     return {"all": agreement(pred, label), "not the latest act": agreement(pred, label, [a != b for a, b in zip(label, latest)]),
             "not the 0.5 rule": agreement(pred, label, [a != b for a, b in zip(label, old)]),
+            "like the 0.5 rule": agreement(pred, label, [a == b for a, b in zip(label, old)]),
             "goes by": {"keep": best[0], "grudge": best[1], "fit": fits[best]},
             "fits": {f"{k},{g}": v for (k, g), v in fits.items()}}
 

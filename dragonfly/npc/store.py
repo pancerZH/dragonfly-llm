@@ -23,8 +23,8 @@ lead (in logits) that some kind needs over "nothing" before anything is written.
 With `update = "table"` how long things are kept is learned instead (docs/math-model.md 6). The six slots stay and come in
 `copies`, each with its own pace. Trained are, per copy, what a sentence of each source leaves of `own` and of `second`, and
 the size of hearsay next to something seen. At the start no source is special: all leave START[copy] of everything. The size
-of a write is not trained, as the read divides it out, and the kinds share their keeps: the gradient that comes back through
-the LM is noisy, and a table with a number for everything lost its slots in it.
+of a write is not trained, as the read divides it out, and the kinds share their keeps: a table with a number for
+everything lost its slots in training.
 """
 
 from __future__ import annotations
