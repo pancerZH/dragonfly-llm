@@ -149,20 +149,20 @@ def run_lives(agent, enc, lives, W=None, write=True, grad=False, taught=False):
 
 
 class Shortcut(nn.Module):
-    """Training only: a small network that answers about a person from the numbers kept, next to the LM. The memory update
-    learns from it without the noise of a gradient that came through the LM, and the LM learns to read the same memory."""
+    """Training only: answers about a person straight from their impression (NPCAgent.impression), one linear map per kind of
+    decision, next to the LM. The memory update and the read head learn from it without the noise of a gradient that came
+    through the LM, and the impression becomes one that is easy to act on."""
 
-    def __init__(self, concept_dim, state_dim, n_kinds, n_cand, hidden=64):
+    def __init__(self, concept_dim, state_dim, n_kinds, n_cand):
         super().__init__()
-        self.kinds = n_kinds
-        self.net = nn.Sequential(nn.Linear(concept_dim + state_dim + n_kinds, hidden), nn.GELU(), nn.Linear(hidden, n_cand))
+        self.net = nn.Linear(concept_dim + state_dim, n_kinds * n_cand)
 
-    def forward(self, u, W, b):
+    def forward(self, agent, u, W, b):
         """The loss on the decisions about somebody. `u`: with a list of names only the name's tokens have a key."""
         about = u.amax((1, 2)) > 0
         r = torch.einsum("bd,bdk->bk", u[about].amax(1), W[about])
-        x = torch.cat([r, b["state"][about], F.one_hot(b["cand"][about], self.kinds)], -1)
-        logits = self.net(x).masked_fill(~b["cand_mask"][about], -1e9)
+        logits = self.net(torch.cat([agent.impression(r), b["state"][about]], -1)).unflatten(-1, (-1, b["cand_mask"].size(1)))
+        logits = logits[torch.arange(len(r)), b["cand"][about]].masked_fill(~b["cand_mask"][about], -1e9)
         return F.cross_entropy(logits, b["target"][about], reduction="sum")
 
 
@@ -204,7 +204,7 @@ def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None, name_
         b = enc.batch([s for *_, s in group])
         Wd = torch.stack([seen[t][i] for i, t, _ in group])
         if shortcut is not None:
-            short = short + shortcut(agent.key(b["ids"]), Wd, b) / len(asked)
+            short = short + shortcut(agent, agent.key(b["ids"]), Wd, b) / len(asked)
         logits, _, _, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wd, write=False,
                                      return_hidden=True)
         kl = None
@@ -251,7 +251,7 @@ def main():
     g.add_argument("--read_lr_mult", type=float, default=0.3, help="learning rate of reading sentences (the write head), "
                                                                    "relative to --lr: its inputs are wide, so its steps are big")
     g.add_argument("--table_lr_mult", type=float, default=10.0, help="learning rate of the table, relative to --lr")
-    g.add_argument("--shortcut", type=float, default=0.0, help="weight of a small network's answers from the numbers kept "
+    g.add_argument("--shortcut", type=float, default=0.0, help="weight of a linear map's answers from the impressions "
                                                               "(Shortcut), so that the update learns without the LM's noise")
     g.add_argument("--lm_kl", type=float, default=0.3, help="weight of the language-preservation KL")
     g.add_argument("--lm_kl_delay", type=int, default=800, help="step the KL starts ramping in, over 300 steps")
