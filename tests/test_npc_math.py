@@ -100,11 +100,13 @@ def test_later_words_can_change_whose_name_is_written_to():
 
 
 @torch.no_grad()
-def test_the_six_numbers_decide_like_the_stance_rule_after_any_history(monkeypatch):
-    """3.7: the rule's sums are weight * (own + 0.7 * second-hand). Histories within rounding of a tie are left out."""
-    for name, v in (("LABEL_DECAY", 0.5), ("VIOLENT_WEIGHT", 2.0), ("MIXED_MARGIN", 0.5)):
+@pytest.mark.parametrize("keep", [0.3, 0.5, 0.9])
+def test_the_six_numbers_decide_like_the_stance_rule_after_any_history(monkeypatch, keep):
+    """3.7: the rule's sums are weight * (own + 0.7 * second-hand), whatever the keep: how to act on the numbers does not depend on
+    it. Histories within rounding of a tie are left out."""
+    for name, v in (("LABEL_DECAY", keep), ("VIOLENT_WEIGHT", 2.0), ("MIXED_MARGIN", 0.5)):
         monkeypatch.setattr(V, name, v)
-    rng, w, compared = random.Random(0), ExactWriteHead(D, K), 0
+    rng, w, compared = random.Random(0), ExactWriteHead(D, K, keep=keep), 0
     for _ in range(2000):
         acts, r = [rng.choice(["", "~", "^"]) + rng.choice(V.KINDS) for _ in range(rng.randint(1, 8))], torch.zeros(1, K)
         for a in acts:
@@ -116,6 +118,26 @@ def test_the_six_numbers_decide_like_the_stance_rule_after_any_history(monkeypat
         assert stance == V.attitude(acts), acts
         compared += 1
     assert compared > 1000
+
+
+def test_a_concept_needs_a_free_number_no_other_concept_uses():
+    """6.6: what is left of a concept after 0, 1, 2, ... more deeds spans every free number it was written to, if these fade at
+    different paces. So a linear reader that never takes one concept for the other has to look elsewhere."""
+    pace = torch.tensor([0.7, 0.8, 0.9, 0.95], dtype=torch.double)
+    left = lambda q: torch.stack([pace**m * torch.tensor(q, dtype=torch.double) for m in range(8)])  # noqa: E731
+    rank = lambda x: int(torch.linalg.matrix_rank(x, rtol=1e-9))  # noqa: E731
+    one, other, apart = left([1.0, -2.0, 0.5, 0.0]), left([1.0, 1.0, 0.0, 0.0]), left([0.0, 0.0, 0.0, 1.0])
+    assert rank(one) == 3 and rank(torch.cat([one, other])) == 3  # orthogonal when written? no matter: nothing of `other` is its own
+    assert rank(torch.cat([one, apart])) == 4
+
+
+def test_the_pace_that_remembers_a_concept_best():
+    """6.6: through m later deeds, keep^2 = m / (m + 1)."""
+    keep = torch.linspace(0.01, 0.999, 990, dtype=torch.double)
+    for m in (1, 4, 9, 19):
+        snr = keep**m * (1 - keep**2).sqrt()
+        assert abs(float(keep[snr.argmax()]) - (m / (m + 1)) ** 0.5) < 2e-3
+        assert float(snr.max()) >= (2.718281828 * (m + 1)) ** -0.5
 
 
 def test_the_stances_are_not_all_convex_regions():

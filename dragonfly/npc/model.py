@@ -7,7 +7,7 @@ drives `s`; everything trained is shared by all NPCs.
     tell people apart; the meaning in an embedding is what makes keys overlap, and in a village of 100 strangers then stop
     being strangers. A name of several words is one key too, if it is on the list given to `know_names`: words alone cannot
     tell Sam Baker from Otto Baker. With that list every name on it has a row of `W` to itself and no other word reads or is
-    written, so nobody blurs into anybody, however many people there are and however much they did (docs/math-model.md 3.8);
+    written, so nobody blurs into anybody, however many people there are and however much they did (docs/math-model.md 2.2);
     `know_names(..., only=False)` keeps the random codes and lets every word read.
   - A sentence is either lived through or decided on. Lived through, it is written without reading memory: at the split
     layer it is read for whose name, what source and what kind of deed, and `W` changes by a formula (store.py). So what is
