@@ -1,11 +1,11 @@
-"""Give a trained NPC model new free numbers and find what they should stand for, without the LM, in about two minutes.
+"""Give a trained NPC model new free numbers and find what they should stand for, without the LM, in a minute or two.
 
     uv run --group llm python -m dragonfly.npc.fit_free ckpt/npc-base.pt data/npc/concepts.json --bank data/npc/bank.json --out ckpt/grown.pt
 
 What a sentence writes depends on the sentence alone (docs/math-model.md 3.5), so the base reads every sentence once. Then a linear map
 from its states to 0 or 1 per free number is trained, with a small network that answers the questions of concepts.py from the numbers
 kept. It is told the right answers only, never what a debt is. A small price on every 1 keeps ordinary sentences at 0. In training a 1 is
-drawn with the map's probability, and the gradient goes through that probability. Some starts get stuck: the best one is kept.
+drawn with the map's probability, and the gradient goes through that probability. The best of a few starts is kept.
 What is left for train.py --init is to teach the LM to read the new numbers.
 """
 
@@ -77,7 +77,9 @@ def kept(bits, bits2, deeds, kind, second, on, keep, own_keep, heard):
     slot = F.one_hot(kind, 3)
     own = (slot * on * ~hear * own_keep ** later(on * ~hear)).sum(1)
     sec = (slot * on * hear * heard * own_keep ** later(on)).sum(1)
-    free = (torch.where(hear, bits2[second.clamp_min(0)], bits[deeds]) * on * keep ** later(on)).sum(2)
+    ones = torch.where(hear, bits2[second.clamp_min(0)], bits[deeds]) * on
+    none_since = (1 - ones[:, :, 1:]).flip(2).cumprod(2).flip(2)
+    free = (ones * keep ** later(on) * F.pad(none_since, (0, 0, 0, 1), value=1.0)).sum(2)
     return torch.cat([own.expand(2, -1, -1), sec.expand(2, -1, -1), free], -1)
 
 
@@ -166,7 +168,7 @@ def main():
     ap.add_argument("--numbers", type=int, default=8)
     ap.add_argument("--keep", type=float, default=0.98)
     ap.add_argument("--tellings", type=int, default=3, help="how often each deed is told, in other words around it")
-    ap.add_argument("--tries", type=int, default=4)
+    ap.add_argument("--tries", type=int, default=2)
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)

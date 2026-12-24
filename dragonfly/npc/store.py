@@ -27,8 +27,9 @@ of a write is not trained, as the read divides it out, and the kinds share their
 everything lost its slots in training.
 
 The free numbers are what a sentence says beyond its type, as training wants it (concepts.py: that you owe them something). Each may
-have its own pace (`free_keep`). With `free_bits` a sentence writes 1 or 0 to each, for the same reason that its likeliest type counts:
-then ordinary sentences leave nothing that piles up, and slow numbers stay readable. fit_free.py finds what they stand for.
+have its own pace (`free_keep`). With `free_bits` a sentence sets each to 1 or lets it fade, for the same reason that its likeliest type
+counts: ordinary sentences leave nothing that piles up. Such a number tells how long ago the last sentence of its sort was, not how many
+there were, and stays between 0 and 1 however much happens. fit_free.py finds what they stand for.
 
 With `look` a sentence is also weighed by what is known of the person: being hurt by a friend can count for more than being hurt
 by a cheat. The size of the write is multiplied by exp(LOOK * tanh(net(r))), between 1/4 and 4 and 1 before training, so
@@ -143,7 +144,8 @@ class ExactWriteHead(nn.Module):
         return add * some[:, None], forget * some[:, None]
 
     def free_forget(self, free):
-        return torch.tensor([1.0 - k for k in self.free_keep[: free.size(1)]], device=free.device).expand_as(free)
+        keep = torch.tensor(self.free_keep[: free.size(1)], device=free.device).expand_as(free)
+        return 1.0 - keep * (1.0 - free) if self.free_bits else 1.0 - keep
 
     def write(self, h, u, mask, last_idx, W, record=None):
         """New W, what each token got of the write (the name: 1), and the logits (who, source, kind). `record` (B, 2):

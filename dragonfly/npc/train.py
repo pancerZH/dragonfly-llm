@@ -23,6 +23,7 @@ import torch.nn.functional as F
 
 from dragonfly.core import metabolic_write_weight
 from dragonfly.npc import village as world
+from dragonfly.npc.concepts import CONCEPTS
 from dragonfly.npc.distill import seq_distill_loss
 from dragonfly.npc.model import NPCAgent, NPCConfig
 from dragonfly.npc.store import NOTHING, record_type
@@ -166,11 +167,12 @@ class Shortcut(nn.Module):
         return F.cross_entropy(logits, b["target"][about], reduction="sum")
 
 
-def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None):
+def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None, before=None):
     """run_lives(taught=True) for training, with the same decisions, gradients and memories for about a quarter of the work.
     A lived sentence is written without reading memory, so all of them are read at once, by the first layers only and
     without gradients through the base; the formula then gives every NPC's memory at every step, and all decisions are
-    made at once. Decisions without a right answer are left out, and `kl_share` of the others get lm_kl.
+    made at once. Decisions without a right answer are left out, and `kl_share` of the others get lm_kl. `before`: the model this
+    one was grown from (fit_free.py), whose answers are the right ones for all but the questions of concepts.py.
     Returns (logits, batch, kl or None) per group of decisions, the final memories, the mean type_loss, and the shortcut's
     mean loss."""
     T, head = max(len(life.steps) for life in lives), agent.write_head
@@ -204,12 +206,27 @@ def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None):
             short = short + shortcut(agent, agent.key(b["ids"]), Wd, b) / len(asked)
         logits, _, _, h = agent.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wd, write=False,
                                      return_hidden=True)
+        if before is not None:
+            with torch.no_grad():
+                was = before.step(b["ids"], b["mask"], b["last_idx"], b["cand_ids"], b["state"], Wd[..., : before.cfg.concept_dim], write=False)[0]
+            new = torch.tensor([s.cand in CONCEPTS for *_, s in group], device=enc.device)[:, None]
+            b["target"] = torch.where(new, b["target"], was.masked_fill(~b["cand_mask"], -1e9).softmax(1))
         kl = None
         if kl_share > 0:
             pick = torch.randperm(len(group), device=enc.device)[: max(1, round(kl_share * len(group)))]
             kl = lm_kl(agent, {k: v[pick] for k, v in b.items() if torch.is_tensor(v)}, h[pick], Wd[pick])
         out.append((logits.masked_fill(~b["cand_mask"], -1e9), b, kl))
     return out, W, read / max(1, n), short
+
+
+def only_new_numbers(agent, n):
+    """Train only what the read has for the last `n` numbers of the memory: how they act, and what the old numbers do through them."""
+    old = torch.arange(agent.cfg.concept_dim - n, device=agent.v_concept.device)
+    for p in agent.parameters():
+        p.requires_grad_(p is agent.v_concept or p is agent.read_a.weight or p is agent.read_b)
+    agent.v_concept.register_hook(lambda g: g.index_fill(0, old, 0.0))
+    agent.read_a.weight.register_hook(lambda g: g.index_fill(1, old, 0.0))
+    agent.read_b.register_hook(lambda g: g.index_fill(1, old, 0.0))
 
 
 def main():
@@ -220,6 +237,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--init", help="start from these trained heads (fine-tuning)")
     ap.add_argument("--train_only", default="", help="comma-separated parameter-name prefixes to train; the rest stay frozen")
+    ap.add_argument("--grown_from", help="the model that fit_free.py gave free numbers (--init): train only the read of those, and "
+                                         "keep its answers to all but the questions of --concepts")
     ap.add_argument("--no_compile", action="store_true", help="run the base model eagerly")
     g = ap.add_argument_group("model (NPCConfig)")
     g.add_argument("--split_layer", type=int, default=10)
@@ -331,6 +350,11 @@ def main():
     if args.train_only:
         for n, p in agent.named_parameters():
             p.requires_grad_(not n.startswith("lm.") and n.startswith(tuple(args.train_only.split(","))))
+    before = None
+    if args.grown_from:
+        before = NPCAgent.load(args.grown_from, dev, lm=agent.lm, tok=agent._tok)[0]
+        before.know_names(world.everybody(), only=not args.all_words)
+        only_new_numbers(agent, cfg.concept_dim - before.cfg.concept_dim)
     named = [(n, p) for n, p in agent.named_parameters() if p.requires_grad]
     # reading sentences is its own task: its own learning rate, its own gradient clipping
     acting = [p for n, p in named if not n.startswith("write_head.")]
@@ -351,7 +375,7 @@ def main():
 
         world.JUDGE = Judge(args.judge)
     if args.concepts:
-        from dragonfly.npc.concepts import CONCEPTS, Deeds
+        from dragonfly.npc.concepts import Deeds
 
         n, path, *names = args.concepts.split(",")
         deeds, asking = Deeds(path, "train"), (names[0].split("+") if names else list(CONCEPTS)) * int(n)
@@ -392,7 +416,7 @@ def main():
         else:
             lives += [L.window(rng, args.k_steps) for L in longs]
         out, W_end, read, short = train_pass(agent, enc, lives, torch.cat([agent.init_W(n_short, dev), W_long]),
-                                             kl_share=args.kl_share if w_kl > 0 else 0.0, shortcut=shortcut)
+                                             kl_share=args.kl_share if w_kl > 0 else 0.0, shortcut=shortcut, before=before)
         W_long = W_end[n_short:].detach().clone()
         for j, L in enumerate(longs):
             if L.left <= 0:

@@ -58,7 +58,7 @@ class NPCConfig:
     look: int = 0  # store.py, table: width of the net that weighs a sentence by what is known of the person (0: off)
     look_noise: float = 0.0  # training: noise on what that net sees
     free_keep: tuple = ()  # store.py: what each free number keeps (default: `keep`)
-    free_bits: bool = False  # store.py: a sentence writes 0 or 1 to each free number (fit_free.py), nothing in between
+    free_bits: bool = False  # store.py: a sentence sets each free number to 1 or lets it fade (fit_free.py), nothing in between
     copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest
 
 
@@ -392,11 +392,12 @@ class NPCAgent(nn.Module):
         torch.save({"cfg": asdict(self.cfg), "heads": self.heads_state_dict(), "meta": meta or {}}, path)
 
     @classmethod
-    def load(cls, path, device="cuda"):
+    def load(cls, path, device="cuda", **shared):
+        """The model saved at `path`, and what was saved with it. `shared`: the `lm` and `tok` of another one, to use the same base."""
         blob = torch.load(path, map_location="cpu", weights_only=True)  # these files get shared: load data, never code
         if "write_head.source.weight" not in blob["heads"]:
             raise ValueError(f"{path} learned how its memory changes: load it with the code at the git tag npc-learned-store")
         known = {f.name for f in fields(NPCConfig)}  # the first exact-store models saved settings that are gone since
-        agent = cls(NPCConfig(**{k: v for k, v in blob["cfg"].items() if k in known})).to(device)
+        agent = cls(NPCConfig(**{k: v for k, v in blob["cfg"].items() if k in known}), **shared).to(device)
         agent.load_state_dict(blob["heads"], strict=False)
         return agent.eval(), blob.get("meta", {})

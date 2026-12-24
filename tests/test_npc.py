@@ -720,6 +720,71 @@ def test_a_model_grown_by_free_numbers_answers_as_before_until_something_is_writ
     assert torch.allclose(ask(small, W), ask(big, torch.nn.functional.pad(W, (0, 3))), atol=1e-5)
 
 
+def test_a_grown_model_is_taught_new_questions_and_keeps_its_other_answers(tmp_path, monkeypatch):
+    import dataclasses
+    import random
+
+    import torch.nn.functional as F
+
+    from dragonfly.npc import village as V
+    from dragonfly.npc.concepts import Deeds
+    from dragonfly.npc.fit_free import grown
+    from dragonfly.npc.train import Encoder, only_new_numbers, train_pass
+
+    before = tiny_agent(concept_dim=6)
+    with torch.no_grad():
+        before.v_concept.normal_()
+        before.read_b.normal_()
+    agent = NPCAgent(dataclasses.replace(before.cfg, concept_dim=9, free_bits=True), lm=before.lm, dtype=torch.float32)
+    agent.load_state_dict(grown(before.heads_state_dict(), agent.state_dict()), strict=False)
+    with torch.no_grad():
+        agent.v_concept[6:] *= 0.01  # what the new numbers do at first is a random start: a small one here
+        agent.read_a.weight[:, 6:] *= 0.01
+    only_new_numbers(agent, 3)
+    old = {n: p.detach().clone() for n, p in agent.named_parameters()}
+    rng, deeds = random.Random(0), Deeds(concept_file(tmp_path, monkeypatch), "train")
+    lives = [*deeds.pair(rng, "debt"), *(V.sample_life(rng, 6) for _ in range(4))]
+    enc = Encoder(Tok(), "cpu", V.CANDS)
+    enc.cands = {k: [5 + i for i in range(len(ws))] for k, ws in V.CANDS.items()}  # in letters all of them begin alike
+    opt = torch.optim.AdamW([p for p in agent.parameters() if p.requires_grad], lr=0.01, weight_decay=0.0)
+    for step in range(2):
+        out, *_ = train_pass(agent, enc, lives, agent.init_W(len(lives), "cpu"), before=before)
+        for logits, b, _ in out:
+            for tag, z, target, label in zip(b["tags"], logits, b["target"], b["label"]):
+                if tag.startswith("debt"):
+                    assert target[label] == 1
+                elif step == 0:  # nothing is taught yet
+                    assert torch.allclose(z.softmax(0), target, atol=1e-3)
+        opt.zero_grad()
+        sum(F.cross_entropy(z, b["target"]) for z, b, _ in out).backward()
+        opt.step()
+    now = dict(agent.named_parameters())
+    assert torch.equal(now["v_concept"][:6], old["v_concept"][:6]) and not torch.equal(now["v_concept"][6:], old["v_concept"][6:])
+    assert torch.equal(now["read_a.weight"][:, :6], old["read_a.weight"][:, :6]) and torch.equal(now["read_b"][:, :6], old["read_b"][:, :6])
+    assert not torch.equal(now["read_b"][:, 6:], old["read_b"][:, 6:])
+
+
+def test_a_free_bit_tells_how_long_ago_the_last_one_was_in_the_store_and_in_the_offline_fit():
+    from dragonfly.npc.fit_free import kept
+    from dragonfly.npc.store import ExactWriteHead
+
+    torch.manual_seed(2)
+    n, T, F = 5, 12, 3
+    head = ExactWriteHead(8, 6 + F, keep=0.9, free_keep=(0.98,) * F, free_bits=True)
+    bits, bits2 = (torch.rand(40, F) < 0.3).float(), (torch.rand(10, F) < 0.3).float()
+    deeds, kind, second = torch.randint(0, 40, (2, n, T)), torch.randint(0, 3, (n, T)), torch.randint(-10, 10, (n, T)).clamp_min(-1)
+    on = torch.rand(n, T) < 0.8
+    fast = kept(bits, bits2, deeds, kind, second, on, 0.98, 0.9, head.heard)
+    for j in range(2):
+        r, last = torch.zeros(n, 6 + F), torch.full((n, F), float("inf"))
+        for t in range(T):
+            free = torch.where(second[:, t, None] >= 0, bits2[second[:, t].clamp_min(0)], bits[deeds[j, :, t]])
+            step = head.change((second[:, t] >= 0).long(), kind[:, t], free, r[:, None])[:, 0]
+            r = r + step * on[:, t, None]
+            last = torch.where(on[:, t, None], torch.where(free > 0, 0.0, last + 1), last)
+        assert torch.allclose(r, fast[j], atol=1e-5) and torch.allclose(r[:, 6:], 0.98**last, atol=1e-5)
+
+
 def test_free_numbers_that_are_bits_find_a_concept_in_the_sentence_states():
     """fit_free on made-up states: two concepts and noise; each ends up in the free numbers, ordinary sentences write next to nothing."""
     from dragonfly.npc.fit_free import Pools, fit, write

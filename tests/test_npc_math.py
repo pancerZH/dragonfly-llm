@@ -140,6 +140,39 @@ def test_the_pace_that_remembers_a_concept_best():
         assert float(snr.max()) >= (2.718281828 * (m + 1)) ** -0.5
 
 
+def test_a_squashed_write_passes_small_differences_on_and_only_a_full_one_smooths_them():
+    """6.6: the derivative of y / sqrt(1 + |y|^2)."""
+    squash = lambda y: y / (1 + (y**2).sum()).sqrt()  # noqa: E731
+    for size in (0.0, 1.0, 20.0):
+        y = F.normalize(torch.randn(4, dtype=torch.double), dim=0) * size
+        s = (1 + size**2) ** 0.5
+        J = torch.autograd.functional.jacobian(squash, y)
+        assert torch.allclose(J, (torch.eye(4, dtype=torch.double) - y.outer(y) / s**2) / s)
+        assert torch.allclose(torch.linalg.eigvalsh(J), torch.tensor([s**-3, *[1 / s] * 3], dtype=torch.double))
+
+
+def test_new_numbers_leave_the_old_answers_alone_and_old_answers_as_targets_pull_nowhere():
+    """6.6: without a way from the old numbers into the new directions, whoever has none of the new ones is read as before, whatever
+    their read becomes. And cross-entropy pulls by p - y: by nothing only if the target is what the model says already."""
+    from test_npc import tiny_agent
+
+    agent = tiny_agent(concept_dim=9)
+    r = torch.randn(5, 9) * (torch.arange(9) < 6)
+    with torch.no_grad():
+        agent.read_b[:, :6].normal_()
+        before = agent.impression(r) @ agent.v_concept
+        agent.v_concept[6:].normal_()
+        agent.read_a.weight[:, 6:].normal_()
+        assert torch.equal(agent.impression(r) @ agent.v_concept, before)
+        agent.read_b[:, 6:].normal_()
+        assert not torch.allclose(agent.impression(r) @ agent.v_concept, before)
+    z, y = torch.randn(4, 3, dtype=torch.double, requires_grad=True), torch.eye(3, dtype=torch.double)[[0, 1, 2, 0]]
+    p = z.softmax(1).detach()
+    for target in (y, p):
+        pull, = torch.autograd.grad(F.cross_entropy(z, target, reduction="sum"), z)
+        assert torch.allclose(pull, p - target, atol=1e-12)
+
+
 def test_the_stances_are_not_all_convex_regions():
     """No linear reader of (kind, cheat, violent) sums can be the stance rule: two records that call for avoiding add up to
     one that calls for fleeing."""
