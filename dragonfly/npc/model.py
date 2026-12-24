@@ -100,7 +100,7 @@ def word_pieces(tok, size):
         if not w:
             continue
         h = 0
-        for c in w:
+        for c in t if "\ufffd" in w else w:  # part of a character: its bytes, as the tokenizer writes them
             h = (h * WORD_BASE + ord(c)) % WORD_MOD
         chain[i] = torch.tensor([h, pow(WORD_BASE, len(w), WORD_MOD)])
         spaced = t[:1] in "\u0120\u2581 "  # the markers GPT-2-style and SentencePiece tokenizers use for a space
@@ -178,7 +178,8 @@ class NPCAgent(nn.Module):
         self.register_buffer("key_joins", joins, persistent=False)
         signs = torch.randint(0, 2, (3, 257, cfg.code_dim), generator=torch.Generator().manual_seed(0)) * 2.0 - 1.0
         self.register_buffer("key_signs", signs, persistent=False)
-        self.register_buffer("name_pairs", torch.zeros(0, dtype=torch.long), persistent=False)
+        self.register_buffer("name_joins", torch.zeros(0, dtype=torch.long), persistent=False)  # pieces of a listed name: Jean|-Luc
+        self.register_buffer("name_pairs", torch.zeros(0, dtype=torch.long), persistent=False)  # words of a listed name: Sam|Miller
         self.register_buffer("name_words", torch.zeros(0, dtype=torch.long), persistent=False)  # i-th: whose row of W is i
         self._tok = tok
         self._front: list = []
@@ -223,6 +224,7 @@ class NPCAgent(nn.Module):
         """The list of characters: each name is one key, however many words it has. Words of it that stand alone keep their own.
         `only`: these names alone have a place in memory, a row of `W` each. More names can be added at any time."""
         names = list(names)
+        self.name_joins = torch.cat([self.name_joins, self.cuts({w for name in names for w in name.split()})]).unique()
         pairs = {tuple(two) for name in names for two in zip(name.split(), name.split()[1:])}
         if pairs:
             code = self.name_hashes(sorted({w for two in pairs for w in two}))
@@ -233,6 +235,18 @@ class NPCAgent(nn.Module):
             new = [h for h in dict.fromkeys(self.name_hashes(names).values()) if h not in known]
             self.name_words = torch.cat([self.name_words, torch.tensor(new, dtype=torch.long, device=self.name_words.device)])
             assert len(self.name_words) <= self.cfg.code_dim, "more names than rows of W (code_dim)"
+
+    def cuts(self, words):
+        """Where the tokenizer cuts these words and `key_joins` does not mend it (Jean|-Luc, O|'Brien, 李|雷): the pairs to join."""
+        out = set()
+        for text in {t for w in words for t in (w, " " + w)}:
+            ids = torch.tensor(self._tok(text, add_special_tokens=False)["input_ids"], device=self.key_chain.device)
+            h, p = self.key_chain[ids].unbind(-1)
+            ids, h, p = ids[p > 1], h[p > 1], p[p > 1]  # a space alone is no piece
+            goes_on = self.key_joins[ids[1:], 0] & self.key_joins[ids[:-1], 1]
+            h = self.chain(h[None], p[None], goes_on[None])[0]
+            out |= {self.pair_code(a, b) for a, b, on in zip(h.tolist(), h[1:].tolist(), goes_on.tolist()) if not on}
+        return torch.tensor(sorted(out), dtype=torch.long, device=self.name_joins.device)
 
     def name_hashes(self, names):
         """{name: the hash of the word it is}, all names of as many tokens at once."""
@@ -250,9 +264,14 @@ class NPCAgent(nn.Module):
     def words(self, ids):
         """(..., T) token ids -> the hash of the word each token is in, the same for all its pieces and all words of a known
         name."""
-        h, p = self.key_chain[ids].unbind(-1)
+        letters, p = self.key_chain[ids].unbind(-1)
         goes_on = self.key_joins[ids[..., 1:], 0] & self.key_joins[ids[..., :-1], 1]
-        h = self.chain(h, p, goes_on)
+        h = self.chain(letters, p, goes_on)
+        if len(self.name_joins):
+            cut = torch.isin(self.pair_code(h[..., :-1], h[..., 1:]), self.name_joins) & ~goes_on
+            if cut.any():
+                goes_on = goes_on | cut
+                h = self.chain(letters, p, goes_on)
         if len(self.name_pairs):
             known = torch.isin(self.pair_code(h[..., :-1], h[..., 1:]), self.name_pairs) & ~goes_on
             if known.any():  # a word counts once in the name, at its first piece

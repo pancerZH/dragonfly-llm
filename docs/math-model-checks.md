@@ -42,7 +42,7 @@
 |---|---|
 | 2.1 空记忆、静息时与底座完全相同 | `test_neutral_state_and_empty_memory_are_identity`（`test_npc.py`） |
 | 2.1、2.3 写入是 $W$ 的仿射变换，与驱力无关 | `test_a_write_is_affine_in_the_memory`，`test_writes_are_affine_in_the_memory_through_the_whole_model` |
-| 2.2 键属于整个词，不论怎么切 | `test_word_codes_are_unrelated_between_words_and_shared_by_pieces_and_spellings_of_one`（`test_npc.py`） |
+| 2.2 键属于整个词，不论怎么切 | `test_word_codes_are_unrelated_between_words_and_shared_by_pieces_and_spellings_of_one`、`test_a_listed_name_in_pieces_is_one_key`（`test_npc.py`） |
 | 2.2 名单上的名字各占一行，其余的词没有键；别人的行怎么变，决定都不变 | `test_every_listed_name_has_its_own_row_and_no_other_word_has_any`（`test_npc.py`） |
 | 2.3 一个词在一句话里只写一次 | `test_a_word_said_twice_or_in_pieces_is_written_once`（`test_npc.py`） |
 | 2.4 正反驱力之差严格线性 | `test_opposite_drives_differ_by_an_exactly_linear_term` |
@@ -96,18 +96,16 @@
 
 微调只有 800 步，练得更久也许会好一些；但名单这条路没有代价，不再往下试。（按词取键的 0.388 与上表的 0.00 不矛盾：这里只在不害怕时问，应当打招呼；认错成做过好事的人也会打招呼，所以三分之一左右等于全错。）
 
-**名单管不到的名字**，用真实的分词器检查。登记之后，Miles Gray 与 Anna Gray、Mary Ann Smith 与 Mary Ann Jones 不再共用键；O'Brien 与 O'Neil、Miles O'Brien 与 Anna O'Brien、Jean-Luc 与 Jean-Paul、Anna Lee-Gray 与 Miles Lee-Gray、李雷与李明、王小明与王小红，登记前后都共用 1–2 个键。
+**被分词器切开的名字**【真模型】。名单起初只合并由空格分开的词，O'Brien、Jean-Luc、李雷这样的名字仍分成几块，每人一行时只有最后一块有键，写头指向别的块，事情就没有记下来（理论 2.2）。现在登记名字时也登记它被切开的地方。每个名字 6 件亲历，写到本人那一行的比例，发布版三个种子，不用重训：
 
-上面说的是随机编码。**每人一行（现在的默认）时更糟：事情可能根本没记下来**【真模型】，因为只有名字的最后一块有键（理论 2.2）。每个名字 6 件亲历，写到本人那一行的比例，发布版三个种子：
+| | 只合并空格分开的词 | 也合并被切开的词 |
+|---|---|---|
+| 普通名字和"名 姓"，6 个 | 1.00 / 1.00 / 1.00 | 1.00 / 1.00 / 1.00 |
+| 带连字符，4 个（Jean-Luc、Anna Lee-Gray 等） | **0.00 / 0.00 / 0.17** | 1.00 / 1.00 / 1.00 |
+| 带撇号，4 个（O'Brien、D'Arcy 等） | 1.00 / 0.88 / 1.00 | 1.00 / 1.00 / 1.00 |
+| 中文名，5 个 | **0.30 / 0.80 / 0.20** | 1.00 / 1.00 / 1.00 |
 
-| | 种子 1 | 种子 2 | 种子 3 |
-|---|---|---|---|
-| 普通名字和"名 姓"，6 个 | 1.00 | 1.00 | 1.00 |
-| 带连字符，4 个（Jean-Luc、Anna Lee-Gray 等） | **0.00** | **0.00** | **0.17** |
-| 带撇号，4 个（O'Brien、D'Arcy 等） | 1.00 | 0.88 | 1.00 |
-| 中文名，5 个 | **0.30** | **0.80** | **0.20** |
-
-还没有修。训练和其余测试只用普通名字，所以别处的成绩不受影响。
+用真实的分词器另查了 17 个名字（含共用一块的李雷与李明、Miles O'Brien 与 Anna O'Brien，和 Zoë、Søren），各放进 5–6 种句子：每句都只取到本人那一行，没有两人共用。训练和其余测试只用普通名字，那里的键没有变。
 
 **只有名单上的名字有键，每人一行**【真模型】。不用重训，同一个检查点只换键的取法。压力测试（`stress.py`）有两部分：小世界是 3–6 人、200 步、六成闲聊；老村庄是 90 位居民每人 60 件事，再问从没见过的人。三个种子：
 

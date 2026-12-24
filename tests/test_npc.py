@@ -356,6 +356,29 @@ def test_a_known_full_name_is_one_key_and_shares_nothing_with_its_words():
     assert "name_pairs" not in agent.heads_state_dict()
 
 
+def test_a_listed_name_in_pieces_is_one_key():
+    from dragonfly.npc.model import word_pieces
+
+    class Tok(NameTok):
+        words = "_Jean -L uc -Paul _ 李 雷 明 _O 'Brien 's 打 Jean _Anna 小".replace("_", "\u0120").split(" ")
+
+        def __call__(self, text, add_special_tokens=True):
+            split = {" Jean-Luc": [0, 1, 2], "Jean-Luc": [12, 1, 2], " Jean-Paul": [0, 3], "Jean-Paul": [12, 3], " 李雷": [4, 5, 6], "李雷": [5, 6],
+                     " 李明": [4, 5, 7], "李明": [5, 7], " O'Brien": [8, 9], "O'Brien": [8, 9], " Anna": [13], "Anna": [13],
+                     " Anna O'Brien": [13, 8, 9], " 小李明": [4, 14, 5, 7], "小李明": [14, 5, 7]}
+            return {"input_ids": split[text]}
+
+    agent = tiny_agent(code_dim=16)
+    agent.key_chain, agent.key_joins = word_pieces(Tok(), 64)
+    agent._tok = Tok()
+    names = ["Jean-Luc", "Jean-Paul", "李雷", "李明", "O'Brien", "Anna O'Brien", "小李明"]
+    agent.know_names(names)
+    row = lambda *ids: [int(x.argmax()) if x.any() else None for x in agent.key(torch.tensor([ids]))[0]]  # noqa: E731
+    assert row(0, 1, 2) == [0] * 3 and row(0, 3) == [1] * 2 and row(12, 1, 2) == [0] * 3
+    assert row(4, 5, 6, 11) == [None, 2, 2, None] and row(5, 7) == [3] * 2 and row(14, 5, 7) == [6] * 3
+    assert row(8, 9, 10) == [4, 4, None] and row(13, 8, 9) == [5] * 3 and row(0, 10) == [None] * 2  # Jean alone is nobody
+
+
 def test_every_listed_name_has_its_own_row_and_no_other_word_has_any():
     from dragonfly.npc.model import word_pieces
 

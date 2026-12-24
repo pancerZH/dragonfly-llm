@@ -66,7 +66,7 @@ class NPCPool:
             self.drives[npc][names.index(k)] = float(v)
 
     def save(self, path):
-        torch.save({"names": (self.agent.name_words.cpu(), self.agent.name_pairs.cpu()),  # whose is which row of W
+        torch.save({"names": (self.agent.name_words.cpu(), self.agent.name_pairs.cpu(), self.agent.name_joins.cpu()),  # whose is which row of W
                     "W": {k: v.cpu() for k, v in self.W.items()},
                     "drives": {k: v.cpu() for k, v in self.drives.items()}}, path)
 
@@ -74,7 +74,8 @@ class NPCPool:
         blob = torch.load(path, map_location=self.dev)
         self.W, self.drives = blob["W"], blob["drives"]
         if "names" in blob:
-            self.agent.name_words, self.agent.name_pairs = blob["names"]
+            self.agent.name_words, self.agent.name_pairs, *joins = blob["names"]
+            self.agent.name_joins = joins[0] if joins else self.agent.name_joins[:0]  # older files have none
 
     # -- life ----------------------------------------------------------------------------------------------
     def _encode(self, npcs, texts):
