@@ -26,8 +26,9 @@ the size of hearsay next to something seen. At the start no source is special: a
 of a write is not trained, as the read divides it out, and the kinds share their keeps: a table with a number for
 everything lost its slots in training.
 
-The free numbers are what a sentence says beyond its type, as training wants it (debt.py: that you owe them something). Each may
-have its own pace (`free_keep`), fixed and different, so that they do not turn into one another during training.
+The free numbers are what a sentence says beyond its type, as training wants it (concepts.py: that you owe them something). Each may
+have its own pace (`free_keep`). With `free_bits` a sentence writes 1 or 0 to each, for the same reason that its likeliest type counts:
+then ordinary sentences leave nothing that piles up, and slow numbers stay readable. fit_free.py finds what they stand for.
 
 With `look` a sentence is also weighed by what is known of the person: being hurt by a friend can count for more than being hurt
 by a cheat. The size of the write is multiplied by exp(LOOK * tanh(net(r))), between 1/4 and 4 and 1 before training, so
@@ -62,7 +63,7 @@ class ExactWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, rank: int = 64, keep: float = 0.5, heard: float = 5 / 7,
                  skip: int = 0, caution: float = 2.0, update: str = "fixed", copies: int = 1,
                  look: int = 0, look_noise: float = 0.0,
-                 free_keep: tuple = ()):
+                 free_keep: tuple = (), free_bits: bool = False):
         super().__init__()
         assert concept_dim >= SLOTS * copies and (copies == 1 or update == "table")
         self.d_model, self.rank, self.keep, self.heard = d_model, rank, keep, heard
@@ -78,6 +79,7 @@ class ExactWriteHead(nn.Module):
         n_free = concept_dim - SLOTS * copies
         assert len(free_keep) in (0, n_free)
         self.free_keep = free_keep or (keep,) * n_free
+        self.free_bits = free_bits
         assert update in ("fixed", "table") and not (look and update == "fixed")
         self.update, self.copies = update, copies
         self.look, self.look_noise = look, look_noise  # width of the net (0: off); training: noise on the numbers it sees
@@ -104,7 +106,7 @@ class ExactWriteHead(nn.Module):
         x = torch.cat([h_last, torch.einsum("bt,btd->bd", att, hf)], -1)
         who = self.gate_tok(hf).squeeze(-1) + torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last)) / self.rank
         free = self.free(x)
-        free = free * torch.rsqrt(1.0 + free.square().sum(-1, keepdim=True))
+        free = (free > 0).float() if self.free_bits else free * torch.rsqrt(1.0 + free.square().sum(-1, keepdim=True))
         return who.masked_fill(~words, -1e4), self.source(x), self.kind(x), free
 
     def change(self, source, kind, free, r):

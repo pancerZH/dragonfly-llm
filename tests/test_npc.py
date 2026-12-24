@@ -656,23 +656,91 @@ def test_a_write_that_looks_is_the_table_before_training_and_stays_bounded_after
     assert a[..., :12].abs().max() <= math.exp(LOOK) / (1 - 0.9) + 1e-3
 
 
-def test_the_debt_test_answers_every_pair_with_and_without_the_free_numbers(tmp_path, monkeypatch):
+def concept_file(tmp_path, monkeypatch):
+    """Two deeds of each concept and two that are none, per type; the last is unsure and must not be used."""
+    import json
+
+    from dragonfly.npc import village as V
+    from dragonfly.npc.concepts import CONCEPTS
+
+    said = {sp: {k: [f" Sam is {k}."] for k in V.KINDS} for sp in ("train", "test")}
+    monkeypatch.setattr(V, "HEARSAY_TEXTS", said)
+    monkeypatch.setattr(V, "load_bank", lambda path: None)
+    rows = [[f"did {c} {x} to you", CONCEPTS[c].kind, [2 * (d == c) for d in CONCEPTS]] for c in CONCEPTS for x in "ab"]
+    rows += [[f"did plain {k} {x} to you", k, [0] * len(CONCEPTS)] for k in ("kind", "cheat", "violent") for x in "ab"]
+    rows += [["did who knows what to you", "kind", [1] * len(CONCEPTS)]]
+    (tmp_path / "c.json").write_text(json.dumps({"deeds": {"train": rows, "test": rows}}))
+    return tmp_path / "c.json"
+
+
+def test_a_pair_of_lives_differs_only_in_whether_the_deed_is_the_concept(tmp_path, monkeypatch):
+    import random
+
+    from dragonfly.npc.concepts import CONCEPTS, Deeds
+
+    deeds, rng = Deeds(concept_file(tmp_path, monkeypatch), "train"), random.Random(0)
+    for c in list(CONCEPTS) * 25:
+        yes, no = (life.steps for life in deeds.pair(rng, c, later=5))
+        (i,) = [i for i, (a, b) in enumerate(zip(yes, no)) if a.text != b.text]
+        n = yes[-1].name
+        assert len(yes) == len(no) and [s.record for s in yes] == [s.record for s in no] and yes[i].name == n
+        assert c in yes[i].text and c not in no[i].text and (yes[-1].label, no[-1].label) == (0, 1)
+        own = [s for s in yes[:-1] if s.kind == "event" and s.name == n]
+        assert sum(c in s.text for s in own) == 1 and own.index(yes[i]) == len(own) - 6  # one such deed, and five after it
+        assert not any("who knows" in s.text for s in yes)
+        assert c != "accident" or [s.record.strip("~") for s in own].count("violent") == 1
+
+
+def test_the_concept_test_answers_pairs_with_and_without_the_free_numbers(tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
 
-    from dragonfly.npc import debt, train
+    from dragonfly.npc import concepts, train
     from dragonfly.npc import village as V
 
-    said = {"debt": ["pay", "pay"], "help": ["deny", "deny"]}
-    pair = {"name": "Sam", "debt": [" Sam lent you coins."], "help": [" Sam fed your dog."], "records": [["Sam", "kind"]],
-            "claim": " Sam wants a hand. You", "said": said}
-    (tmp_path / "d.json").write_text(json.dumps({"pairs": {"test": [pair, pair | {"said": said | {"help": ["pay", "deny"]}}, pair]}}))
     agent = tiny_agent(concept_dim=10)
     monkeypatch.setattr(train, "load_tested", lambda args: (agent, train.Encoder(Tok(), "cpu", V.CANDS)))
-    debt.test(SimpleNamespace(file=tmp_path / "d.json", out=tmp_path / "o.json"))
+    concepts.test(SimpleNamespace(file=concept_file(tmp_path, monkeypatch), bank=None, concepts="debt,secret", later=[0, 3], n=4, out=tmp_path / "o.json"))
     got = json.loads((tmp_path / "o.json").read_text())
-    assert set(got) == {"read", "read, free numbers off", "taught", "taught, free numbers off"}
-    assert got["read, free numbers off"]["right"] == 0.5 and got["read, free numbers off"]["both of a pair"] == 0.0
+    assert set(got) == {"debt", "secret"} and set(got["debt"]) == {"0", "3"}
+    assert all(cell["free numbers off"] == 0.5 for c in got.values() for cell in c.values())
+
+
+def test_a_model_grown_by_free_numbers_answers_as_before_until_something_is_written_there():
+    from dragonfly.npc.fit_free import grown
+
+    small, big = tiny_agent(concept_dim=6), tiny_agent(concept_dim=9, free_bits=True)
+    with torch.no_grad():
+        for p in (small.v_concept, small.read_b, small.write_head.gate_tok.weight):
+            p.normal_()
+    big.load_state_dict(grown(small.heads_state_dict(), big.state_dict()), strict=False)
+    ids, mask, last, cand = batch()
+    W = torch.randn(3, 64, 6)
+    ask = lambda agent, W: agent.step(ids, mask, last, cand, torch.zeros(3, 3), W, write=False)[0]  # noqa: E731
+    assert torch.allclose(ask(small, W), ask(big, torch.nn.functional.pad(W, (0, 3))), atol=1e-5)
+
+
+def test_free_numbers_that_are_bits_find_a_concept_in_the_sentence_states():
+    """fit_free on made-up states: two concepts and noise; each ends up in the free numbers, ordinary sentences write next to nothing."""
+    from dragonfly.npc.fit_free import Pools, fit, write
+
+    torch.manual_seed(0)
+    names, N, D = ["debt", "secret"], 120, 24
+    x = torch.randn(3 * N, D)
+    x[:N, 0] += 6  # a debt, a secret, or neither
+    x[N:2 * N, 1] += 6
+    kind = torch.tensor([0] * N + [1] * N + [0, 1, 2] * (N // 3))
+    rows = lambda lo, hi, k: torch.arange(lo, hi)[kind[lo:hi] == k]  # noqa: E731
+    yes = {"debt": torch.arange(N), "secret": torch.arange(N, 2 * N)}
+    no = {c: [rows(2 * N, 3 * N, k) for k in range(3)] for c in names}
+    other = {"debt": [*no["debt"][:1], yes["secret"], no["debt"][2]], "secret": [yes["debt"], *no["secret"][1:]]}  # one person may have both
+    second = torch.randn(30, D)
+    pools = Pools(names, x[None], yes, no, other, second, torch.arange(30) % 3)
+    net, loss = fit(pools, numbers=3, keep=0.98, own_keep=0.9, heard=5 / 7, seed=0, steps=600, n=32, lr=3e-2)
+    bits = write(net, x)
+    assert loss < 0.3 and set(bits.unique().tolist()) <= {0.0, 1.0} and bits[2 * N:].mean() < 0.1
+    a, b = bits[:N].mean(0), bits[N:2 * N].mean(0)
+    assert a.max() > 0.9 and b.max() > 0.9 and a.argmax() != b.argmax()
 
 
 def test_a_judged_history_is_a_life_that_ends_with_soft_questions(tmp_path):

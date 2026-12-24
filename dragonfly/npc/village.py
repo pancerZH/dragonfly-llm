@@ -152,7 +152,9 @@ INN = {
              "An empty room is for rent above the bakery. You"],
 }
 CANDS = {"meet": (" greet", " avoid", " flee"), "buy": (" buy", " decline"), "inn": (" rent", " leave"),
-         "lend": (" lend", " refuse"), "walk": (" accept", " refuse"), "claim": (" pay", " deny")}  # the last three: opinions.py, debt.py
+         "lend": (" lend", " refuse"), "walk": (" accept", " refuse"),  # the last two: opinions.py
+         # concepts.py: with it, without it
+         "debt": (" pay", " deny"), "skill": (" ask", " wait"), "secret": (" hide", " tell"), "accident": (" accept", " refuse")}
 SITUATIONS = {  # what opinions.py asks a big model, name: (options, texts); the first two are the village's own
     "meet": (("greet", "avoid", "flee"), MEET),
     "buy": (("buy", "decline"), TRADE),

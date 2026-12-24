@@ -58,6 +58,7 @@ class NPCConfig:
     look: int = 0  # store.py, table: width of the net that weighs a sentence by what is known of the person (0: off)
     look_noise: float = 0.0  # training: noise on what that net sees
     free_keep: tuple = ()  # store.py: what each free number keeps (default: `keep`)
+    free_bits: bool = False  # store.py: a sentence writes 0 or 1 to each free number (fit_free.py), nothing in between
     copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest
 
 
@@ -162,7 +163,7 @@ class NPCAgent(nn.Module):
         self.v_concept = nn.Parameter(torch.randn(cfg.concept_dim, d) * 0.02)
         self.write_head = ExactWriteHead(d, cfg.concept_dim, cfg.gate_rank, cfg.keep, cfg.heard, skip=int(cfg.bos),
                                          caution=cfg.caution, update=cfg.update, copies=cfg.copies, look=cfg.look,
-                                         look_noise=cfg.look_noise, free_keep=tuple(cfg.free_keep))
+                                         look_noise=cfg.look_noise, free_keep=tuple(cfg.free_keep), free_bits=cfg.free_bits)
         self.read_a = nn.Linear(cfg.concept_dim, cfg.read_hidden)
         self.read_b = nn.Parameter(torch.zeros(cfg.read_hidden, cfg.concept_dim))
         self.state_matrix = NormedStateMatrix(

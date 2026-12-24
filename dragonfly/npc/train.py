@@ -166,7 +166,7 @@ class Shortcut(nn.Module):
         return F.cross_entropy(logits, b["target"][about], reduction="sum")
 
 
-def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None, name_debt=0.0):
+def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None):
     """run_lives(taught=True) for training, with the same decisions, gradients and memories for about a quarter of the work.
     A lived sentence is written without reading memory, so all of them are read at once, by the first layers only and
     without gradients through the base; the formula then gives every NPC's memory at every step, and all decisions are
@@ -184,9 +184,6 @@ def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None, name_
         who, source, kind, free = head.read(agent.sentence_states(b["ids"], b["mask"]), b["mask"].float(), b["last_idx"])
         read = read + type_loss((who, source, kind), b, enc.doer_mask([s for *_, s in group], b["ids"].size(1))) * len(group)
         n += len(group)
-        if name_debt:
-            debt = torch.tensor([float(s.tag == "debt") for *_, s in group], device=enc.device)
-            read = read + name_debt * (free[:, 0] - 0.7 * debt).square().sum()
         g = head.shares(who, b["mask"].float(), b["record"][:, 1])
         u = agent.key(b["ids"])
         for t in range(T):
@@ -240,6 +237,8 @@ def main():
                                                         "of that net (0: off)")
     g.add_argument("--look_noise", type=float, default=0.1, help="training: noise on the numbers it sees")
     g.add_argument("--free_keep", default="", help="what each free number keeps, e.g. 0.7,0.9,0.97,0.99 (default: as the formula)")
+    g.add_argument("--free_bits", action="store_true", help="a sentence writes 0 or 1 to each free number, as fit_free.py found them (--init); "
+                                                            "they are not trained here")
     g.add_argument("--keep", type=float, help="what the formula keeps (default: the labels' own LABEL_DECAY)")
     g.add_argument("--no_bos", action="store_true", help="the base has no start token")
     g.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer")
@@ -283,9 +282,8 @@ def main():
                                                   "(opinions.py), with its answers as labels")
     g.add_argument("--judge", help="opinion_ladder.py --judge's file: the village's own decisions about people get the labels a big "
                                    "model would give, too, not the rule's")
-    g.add_argument("--debt", default="", help="N,FILE: that many of the short lives end with a claim, half of them by someone you owe "
-                                              "(debt.py)")
-    g.add_argument("--debt_named", type=float, default=0.0, help="weight of telling the first free number what a debt is: the ceiling")
+    g.add_argument("--concepts", default="", help="N,FILE[,NAME+...]: that many of the short lives for each of these concepts (default: all) "
+                                                  "end with a question that only the free numbers can answer (concepts.py)")
     g = ap.add_argument_group("speech (experimental: sequence-level distillation, teacher_llm.py)")
     g.add_argument("--distill", type=float, default=0.0, help="weight of the cross-entropy of the teacher's words")
     g.add_argument("--seq_distill", help="a teacher_llm.py pool: lives are drawn from it")
@@ -313,7 +311,7 @@ def main():
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     bos=not args.no_bos, code_dim=args.code_dim, gate_rank=args.gate_rank, read_hidden=args.read_hidden,
                     update=args.update, copies=args.copies, look=args.look, look_noise=args.look_noise,
-                    free_keep=tuple(float(x) for x in args.free_keep.split(",") if x),
+                    free_keep=tuple(float(x) for x in args.free_keep.split(",") if x), free_bits=args.free_bits,
                     keep=args.keep or world.LABEL_DECAY,
                     heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
     agent = NPCAgent(cfg).to(dev)
@@ -347,16 +345,16 @@ def main():
         opt, lambda i: min(1.0, (i + 1) / 100) * max(0.1, 1 - i / args.steps)
     )
     pool = torch.load(args.seq_distill, weights_only=False) if args.seq_distill else None
-    judged, n_judged, owing, n_owing = [], 0, [], 0
+    judged, n_judged, asking = [], 0, []
     if args.judge:
         from dragonfly.npc.opinion_ladder import Judge
 
         world.JUDGE = Judge(args.judge)
-    if args.debt:
-        from dragonfly.npc.debt import lives_of as debt_lives
+    if args.concepts:
+        from dragonfly.npc.concepts import CONCEPTS, Deeds
 
-        n_owing, path = int(args.debt.split(",")[0]), args.debt.split(",")[1]
-        owing = [life for pair in debt_lives(path, "train") for life in pair]
+        n, path, *names = args.concepts.split(",")
+        deeds, asking = Deeds(path, "train"), (names[0].split("+") if names else list(CONCEPTS)) * int(n)
     if args.opinions:
         from dragonfly.npc.opinions import lives_of
 
@@ -381,7 +379,8 @@ def main():
             lives, items = [pool["lives"][i] for i in pick], [pool["items"][i] for i in pick]
         else:
             pick = rng.sample(judged, n_judged) if judged else []
-            lives = [life for life, _ in pick] + rng.sample(owing, n_owing) + [world.few_people(rng) for _ in range(args.few)]
+            lives = [life for life, _ in pick] + [rng.choice(deeds.pair(rng, c)) for c in asking] + [world.few_people(rng) for _ in range(args.few)]
+            assert len(lives) <= n_short, "--batch_size is too small for so many lives of a special kind"
             lives += [world.sample_life(rng, args.k_steps, "train") for _ in range(n_short - len(lives))]
             items = [rng.choice(said) if said else None for _, said in pick] + [None] * (n_short - len(pick))
         if lp:
@@ -393,8 +392,7 @@ def main():
         else:
             lives += [L.window(rng, args.k_steps) for L in longs]
         out, W_end, read, short = train_pass(agent, enc, lives, torch.cat([agent.init_W(n_short, dev), W_long]),
-                                             kl_share=args.kl_share if w_kl > 0 else 0.0, shortcut=shortcut,
-                                             name_debt=args.debt_named)
+                                             kl_share=args.kl_share if w_kl > 0 else 0.0, shortcut=shortcut)
         W_long = W_end[n_short:].detach().clone()
         for j, L in enumerate(longs):
             if L.left <= 0:
