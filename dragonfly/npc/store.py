@@ -34,6 +34,7 @@ there were, and stays between 0 and 1 however much happens. fit_free.py finds wh
 With `update = "marks"` nothing about a deed is defined at all: no kinds, no sources, no slots (docs/math-model.md 6.8). A sentence sets some of
 n marks, 0 or 1 each, and what they stand for is learned from answers alone (fit_marks.py). Each mark is kept twice, as a number that counts
 (a new one adds 1, `keep` of the old stays) and as a free bit above. A sentence that sets no mark changes nothing; that is all small talk is.
+A misread sentence soon leaves the count but stays long in the bit, so the bit can ask for more: it is set only by a mark at least `sure` probable.
 
 With `look` a sentence is also weighed by what is known of the person: being hurt by a friend can count for more than being hurt
 by a cheat. The size of the write is multiplied by exp(LOOK * tanh(net(r))), between 1/4 and 4 and 1 before training, so
@@ -68,7 +69,7 @@ class ExactWriteHead(nn.Module):
     def __init__(self, d_model: int, concept_dim: int, rank: int = 64, keep: float = 0.5, heard: float = 5 / 7,
                  skip: int = 0, caution: float = 2.0, update: str = "fixed", copies: int = 1,
                  look: int = 0, look_noise: float = 0.0,
-                 free_keep: tuple = (), free_bits: bool = False):
+                 free_keep: tuple = (), free_bits: bool = False, sure: float = 0.5):
         super().__init__()
         marks = update == "marks"
         assert concept_dim >= SLOTS * copies and (copies == 1 or update == "table" or marks) and marks == (copies == 0)
@@ -87,6 +88,8 @@ class ExactWriteHead(nn.Module):
         assert len(free_keep) in (0, n_free)
         self.free_keep = free_keep or (keep,) * n_free
         self.free_bits = free_bits or marks
+        assert sure == 0.5 or marks and 0.5 < sure < 1
+        self.sure = math.log(sure / (1 - sure))  # as a logit
         assert update in ("fixed", "table", "marks") and not (look and update != "table")
         self.update, self.copies = update, copies
         self.look, self.look_noise = look, look_noise  # width of the net (0: off); training: noise on the numbers it sees
@@ -114,7 +117,7 @@ class ExactWriteHead(nn.Module):
         x = torch.cat([h_last, torch.einsum("bt,btd->bd", att, hf)], -1)
         who = self.gate_tok(hf).squeeze(-1) + torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last)) / self.rank
         free = self.free(x)
-        free = (free > 0).float() if self.free_bits else free * torch.rsqrt(1.0 + free.square().sum(-1, keepdim=True))
+        free = ((free > 0).float() + (free > self.sure).float()) / 2 if self.free_bits else free * torch.rsqrt(1.0 + free.square().sum(-1, keepdim=True))
         who = who.masked_fill(~words, -1e4)
         return (who, None, None, free) if self.update == "marks" else (who, self.source(x), self.kind(x), free)
 
@@ -144,8 +147,9 @@ class ExactWriteHead(nn.Module):
     def types(self, source, kind, free):
         """What one sentence adds and how much of the old it takes away, per number kept: (B, k) each."""
         if self.update == "marks":
-            forget = torch.cat([torch.full_like(free, 1.0 - self.keep), self.free_forget(free)], -1)
-            return torch.cat([free, free], -1), forget * free.any(-1, keepdim=True)
+            some, sure = free.ceil(), free.floor()  # 1/2: set, but not surely
+            forget = torch.cat([torch.full_like(free, 1.0 - self.keep), self.free_forget(sure)], -1)
+            return torch.cat([some, sure], -1), forget * free.any(-1, keepdim=True)
         second, some = source > 0, kind < NOTHING
         slot = kind.clamp_max(NOTHING - 1) + len(KINDS) * second
         if self.update == "table":

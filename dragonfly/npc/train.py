@@ -260,6 +260,7 @@ def main():
     g.add_argument("--free_keep", default="", help="what each free number keeps, e.g. 0.7,0.9,0.97,0.99 (default: as the formula)")
     g.add_argument("--free_bits", action="store_true", help="a sentence writes 0 or 1 to each free number, as fit_free.py found them (--init); "
                                                             "they are not trained here")
+    g.add_argument("--sure", type=float, default=0.5, help="how probable a mark must be to be kept for long, too (--update marks)")
     g.add_argument("--keep", type=float, help="what the formula keeps (default: the labels' own LABEL_DECAY)")
     g.add_argument("--no_bos", action="store_true", help="the base has no start token")
     g.add_argument("--style_layer", type=int, default=-1, help="add a style read of W after this layer")
@@ -305,6 +306,8 @@ def main():
                                    "model would give, too, not the rule's")
     g.add_argument("--concepts", default="", help="N,FILE[,NAME+...]: that many of the short lives for each of these concepts (default: all) "
                                                   "end with a question that only the free numbers can answer (concepts.py)")
+    g.add_argument("--concept_share", type=float, default=0.5, help="how many of these people did such a thing: the rarer, the less an NPC believes "
+                                                                    "it of somebody on weak grounds")
     g = ap.add_argument_group("speech (experimental: sequence-level distillation, teacher_llm.py)")
     g.add_argument("--distill", type=float, default=0.0, help="weight of the cross-entropy of the teacher's words")
     g.add_argument("--seq_distill", help="a teacher_llm.py pool: lives are drawn from it")
@@ -332,7 +335,7 @@ def main():
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     bos=not args.no_bos, code_dim=args.code_dim, gate_rank=args.gate_rank, read_hidden=args.read_hidden,
                     update=args.update, copies=args.copies if args.update != "marks" else 0, look=args.look, look_noise=args.look_noise,
-                    free_keep=tuple(float(x) for x in args.free_keep.split(",") if x), free_bits=args.free_bits,
+                    free_keep=tuple(float(x) for x in args.free_keep.split(",") if x), free_bits=args.free_bits, sure=args.sure,
                     keep=args.keep or world.LABEL_DECAY,
                     heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
     agent = NPCAgent(cfg).to(dev)
@@ -405,7 +408,9 @@ def main():
             lives, items = [pool["lives"][i] for i in pick], [pool["items"][i] for i in pick]
         else:
             pick = rng.sample(judged, n_judged) if judged else []
-            lives = [life for life, _ in pick] + [rng.choice(deeds.pair(rng, c)) for c in asking] + [world.few_people(rng) for _ in range(args.few)]
+            odds = (args.concept_share, 1 - args.concept_share)
+            lives = [life for life, _ in pick] + [rng.choices(deeds.pair(rng, c), odds)[0] for c in asking]
+            lives += [world.few_people(rng) for _ in range(args.few)]
             assert len(lives) <= n_short, "--batch_size is too small for so many lives of a special kind"
             lives += [world.sample_life(rng, args.k_steps, "train") for _ in range(n_short - len(lives))]
             items = [rng.choice(said) if said else None for _, said in pick] + [None] * (n_short - len(pick))

@@ -634,6 +634,22 @@ def test_marks_count_and_tell_how_long_ago_and_a_sentence_without_any_changes_no
     assert torch.allclose(r, torch.cat([count, last], -1), atol=1e-5)
 
 
+def test_a_mark_that_is_not_sure_counts_but_is_not_kept_for_long():
+    from dragonfly.npc.store import ExactWriteHead
+
+    head = ExactWriteHead(8, 6, keep=0.9, copies=0, update="marks", free_keep=(0.98,) * 3, sure=0.9)
+    with torch.no_grad():  # the marks' probabilities are 0.95, 0.7 and 0.3, whatever the sentence
+        head.free.weight.zero_()
+        head.free.bias.copy_(torch.tensor([0.95, 0.7, 0.3]).logit())
+    free = head.read(torch.randn(2, 4, 8), torch.ones(2, 4), torch.tensor([3, 3]))[3]
+    change = lambda r: r + head.change(*head.told(None, free), free, r[:, None])[:, 0]  # noqa: E731
+    r = change(torch.zeros(2, 6))
+    assert torch.allclose(r, torch.tensor([1.0, 1, 0, 1, 0, 0]).expand(2, -1))
+    assert torch.allclose(change(r), torch.tensor([1.9, 1.9, 0, 1, 0, 0]).expand(2, -1))
+    old = torch.tensor([0.0, 0, 0, 0.5, 0.5, 0.5]).expand(2, -1)  # an unsure mark lets what was known of it fade, like any other sentence
+    assert torch.allclose(change(old), torch.tensor([1.0, 1, 0, 1, 0.49, 0.49]).expand(2, -1))
+
+
 def test_a_model_is_saved_whole_and_one_that_learned_its_memory_update_is_refused(tmp_path, monkeypatch):
     agent = tiny_agent(caution=1.5)
     agent.save(tmp_path / "a.pt")
