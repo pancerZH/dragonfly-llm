@@ -127,7 +127,7 @@ class Deeds:
     """The deeds of a sorted file: which are a concept, and which of each type are surely not."""
 
     def __init__(self, path, split):
-        self.split, deeds = split, json.load(open(path))["deeds"][split]
+        self.split, deeds = "train" if split == "train" else "test", json.load(open(path))["deeds"][split]  # whose names and wordings
         self.texts = [t for t, *_ in deeds]
         at = {c: i for i, c in enumerate(CONCEPTS)}
         self.yes = {c: [t for t, k, s in deeds if s[i] == READINGS and k == CONCEPTS[c].kind] for c, i in at.items()}

@@ -173,6 +173,34 @@ def test_new_numbers_leave_the_old_answers_alone_and_old_answers_as_targets_pull
         assert torch.allclose(pull, p - target, atol=1e-12)
 
 
+def test_six_marks_are_the_six_slots_but_for_one_rule():
+    """6.8: with a mark for each kind done to you and each kind seen, the counts are the store's numbers, but what is only seen also fades the deeds."""
+    n, T = 200, 12
+    slots, marks = ExactWriteHead(4, 6, keep=0.8), ExactWriteHead(4, 12, keep=0.8, copies=0, update="marks")
+    source, kind = 2 * torch.randint(0, 2, (n, T)), torch.randint(0, 3, (n, T))
+    source[: n // 2] = source[: n // 2].sort(1, descending=True)[0]  # here nothing is seen after the first deed
+    r, m = torch.zeros(n, 6), torch.zeros(n, 12)
+    for s, k in zip(source.T, kind.T):
+        b = F.one_hot(k + 3 * (s > 0), 6).float()
+        r = r + slots.change(s, k, b[:, :0], r[:, None])[:, 0]
+        m = m + marks.change(*marks.told(None, b), b, m[:, None])[:, 0]
+    assert torch.allclose(m[:, 3:6], r[:, 3:], atol=1e-5) and torch.allclose(m[: n // 2, :6], r[: n // 2], atol=1e-5)
+    assert (m[n // 2:, :3] <= r[n // 2:, :3] + 1e-5).all() and not torch.allclose(m[n // 2:, :3], r[n // 2:, :3], atol=1e-2)
+
+
+def test_only_a_permutation_maps_marks_to_marks():
+    """6.8: no other linear map takes the 0/1 vectors one to one onto themselves, so every mark has a meaning of its own."""
+    from itertools import product
+
+    n = 3
+    cube, found = torch.tensor(list(product((0, 1), repeat=n))), []
+    for T in product((-1, 0, 1), repeat=n * n):
+        T = torch.tensor(T).view(n, n)
+        if {tuple(v) for v in (cube @ T.T).tolist()} == {tuple(v) for v in cube.tolist()}:
+            found.append(T)
+    assert len(found) == 6 and all((T.sum(0) == 1).all() and (T.sum(1) == 1).all() and T.min() == 0 for T in found)
+
+
 def test_the_stances_are_not_all_convex_regions():
     """No linear reader of (kind, cheat, violent) sums can be the stance rule: two records that call for avoiding add up to
     one that calls for fleeing."""

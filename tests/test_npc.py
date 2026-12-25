@@ -583,7 +583,7 @@ def test_a_sentence_is_written_only_when_it_is_clearly_more_than_small_talk():
             assert (head.write(h, u, mask, last, W0)[0].abs().sum() > 0).item() == written
 
 
-@pytest.mark.parametrize("update", ["fixed", "table"])
+@pytest.mark.parametrize("update", ["fixed", "table", "marks"])
 def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_memories(monkeypatch, update):
     import random
 
@@ -595,7 +595,7 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     lives = [V.sample_life(rng, 6) for _ in range(4)]
     enc, got = Encoder(Tok(), "cpu", V.CANDS), []
     for fast in (False, True):
-        agent = tiny_agent(update=update, **({"copies": 2, "concept_dim": 14} if update == "table" else {}))
+        agent = tiny_agent(update=update, **{"table": {"copies": 2, "concept_dim": 14}, "marks": {"copies": 0, "free_keep": (0.98,) * 4}}.get(update, {}))
         with torch.no_grad():
             agent.v_concept.mul_(20)
             agent.write_head.gate_tok.weight.normal_(std=0.3, generator=torch.Generator().manual_seed(1))
@@ -613,6 +613,25 @@ def test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_me
     assert (update == "table") == (("write_head.table_keep" in ga))
     for k in ga:
         assert torch.allclose(ga[k], gb[k], rtol=1e-2, atol=1e-4), k
+
+
+def test_marks_count_and_tell_how_long_ago_and_a_sentence_without_any_changes_nothing():
+    from dragonfly.npc.store import ExactWriteHead
+
+    torch.manual_seed(1)
+    B, T, n = 6, 15, 3
+    head = ExactWriteHead(8, 2 * n, keep=0.9, copies=0, update="marks", free_keep=(0.98,) * n)
+    assert not hasattr(head, "kind") and not hasattr(head, "source")
+    marks, r = (torch.rand(B, T, n) < 0.25).float(), torch.zeros(B, 2 * n)
+    for t in range(T):
+        was, r = r, r + head.change(*head.told(None, marks[:, t]), marks[:, t], r[:, None])[:, 0]
+        quiet = ~marks[:, t].any(-1)
+        assert torch.equal(r[quiet], was[quiet])
+    some = marks.any(-1).float()
+    since = some.flip(1).cumsum(1).flip(1) - some  # sentences that said something, after this one
+    count = (marks * 0.9 ** since[..., None]).sum(1)
+    last = (marks * 0.98 ** since[..., None]).amax(1)
+    assert torch.allclose(r, torch.cat([count, last], -1), atol=1e-5)
 
 
 def test_a_model_is_saved_whole_and_one_that_learned_its_memory_update_is_refused(tmp_path, monkeypatch):
@@ -806,6 +825,36 @@ def test_free_numbers_that_are_bits_find_a_concept_in_the_sentence_states():
     assert loss < 0.3 and set(bits.unique().tolist()) <= {0.0, 1.0} and bits[2 * N:].mean() < 0.1
     a, b = bits[:N].mean(0), bits[N:2 * N].mean(0)
     assert a.max() > 0.9 and b.max() > 0.9 and a.argmax() != b.argmax()
+
+
+def test_marks_are_found_from_answers_about_whole_histories_alone():
+    """fit_marks on made-up states: good and bad deeds and small talk; the answers follow whether more good or bad was done lately."""
+    from dragonfly.npc.fit_marks import SIZES, fit, kept
+    from dragonfly.npc.store import ExactWriteHead
+
+    torch.manual_seed(0)
+    N, H, T = 300, 600, 8
+    what = torch.arange(N) % 3  # good, bad, nothing
+    x = 0.5 * torch.randn(N, 16)
+    x[what == 0, 0] += 4
+    x[what == 1, 1] += 4
+    rows = torch.randint(0, 200, (H, T))
+    rows[400:] += 100  # to choose a start by, a third of them in sentences that are not in the training
+    rows = rows.masked_fill(torch.arange(T) >= torch.randint(1, T + 1, (H, 1)), -1)
+    truth = torch.stack([what == 0, what == 1], -1).float()
+    good, bad = kept(truth[None], rows, 0.9, 0.98)[0][0, :, :2].unbind(-1)
+    target = torch.cat([torch.nn.functional.one_hot((good < bad).long(), n).float() for n in SIZES], -1)
+    net, score = fit((x, rows[:400], target[:400], None), (x, rows[400:], target[400:], None), n=3, starts=4, steps=500, batch=128, lr=3e-2, price=0.1,
+                     dropout=0.0)  # here one number of a state says it all
+    marks = net.marks(x)[score.argmin()]
+    assert score.min() < 0.2 and marks[what == 2].mean() < 0.05  # small talk says nothing, though nobody told
+    assert all((marks[what == k].mean(0).amax() > 0.9) for k in (0, 1)) and marks[what == 0].mean(0).argmax() != marks[what == 1].mean(0).argmax()
+
+    head, r = ExactWriteHead(8, 6, keep=0.9, copies=0, update="marks", free_keep=(0.98,) * 3), torch.zeros(H, 6)  # and the store keeps the same
+    for t in range(T):
+        said = marks[rows[:, t].clamp_min(0)] * (rows[:, t] >= 0)[:, None]
+        r = r + head.change(*head.told(None, said), said, r[:, None])[:, 0]
+    assert torch.allclose(r, kept(marks[None], rows, 0.9, 0.98)[0][0], atol=1e-5)
 
 
 def test_a_judged_history_is_a_life_that_ends_with_soft_questions(tmp_path):

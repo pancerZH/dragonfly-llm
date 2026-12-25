@@ -142,15 +142,16 @@ def states(agent, enc, steps, bs=512):
     return torch.cat(out)
 
 
-def pools(agent, enc, path, names, tellings, n_second=3000, seed=0):
-    rng, d = random.Random(seed), Deeds(path, "train")
+def pools(agent, enc, path, names, tellings, n_second=3000, seed=0, split="train"):
+    rng, d = random.Random(seed), Deeds(path, split)
+    people = V.TRAIN_NAMES if d.split == "train" else V.TEST_NAMES
     kind = {t: k for k in V.KINDS for c in CONCEPTS for t in d.no[c][k]} | {t: CONCEPTS[c].kind for c in CONCEPTS for t in d.yes[c]}
     at = {t: i for i, t in enumerate(kind)}
     rows = lambda texts: torch.tensor([at[t] for t in texts], dtype=torch.long, device=enc.device)  # noqa: E731
-    who = lambda: V.make_cast(rng, V.TRAIN_NAMES, 1)[0]  # noqa: E731
+    who = lambda: V.make_cast(rng, people, 1)[0]  # noqa: E731
     x = torch.stack([states(agent, enc, [d.tell(rng, who(), t, k) for t, k in kind.items()]) for _ in range(tellings)])
     k2 = [rng.choice(V.KINDS) for _ in range(n_second)]
-    said = [V.heard(rng, "train", who(), k) if rng.random() < 0.6 else V.seen(rng, "train", *rng.sample(V.TRAIN_NAMES, 1), k, rng.choice(V.LONG_NAMES))
+    said = [V.heard(rng, d.split, who(), k) if rng.random() < 0.6 else V.seen(rng, d.split, *rng.sample(people, 1), k, rng.choice(V.LONG_NAMES))
             for k in k2]
     return Pools(names, x, {c: rows(d.yes[c]) for c in names}, {c: [rows(d.no[c][k]) for k in V.KINDS] for c in names},
                  {c: [rows(d.other[c][k]) for k in V.KINDS] for c in names}, states(agent, enc, said),

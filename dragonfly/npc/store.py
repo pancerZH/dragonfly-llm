@@ -31,6 +31,10 @@ have its own pace (`free_keep`). With `free_bits` a sentence sets each to 1 or l
 counts: ordinary sentences leave nothing that piles up. Such a number tells how long ago the last sentence of its sort was, not how many
 there were, and stays between 0 and 1 however much happens. fit_free.py finds what they stand for.
 
+With `update = "marks"` nothing about a deed is defined at all: no kinds, no sources, no slots (docs/math-model.md 6.8). A sentence sets some of
+n marks, 0 or 1 each, and what they stand for is learned from answers alone (fit_marks.py). Each mark is kept twice, as a number that counts
+(a new one adds 1, `keep` of the old stays) and as a free bit above. A sentence that sets no mark changes nothing; that is all small talk is.
+
 With `look` a sentence is also weighed by what is known of the person: being hurt by a friend can count for more than being hurt
 by a cheat. The size of the write is multiplied by exp(LOOK * tanh(net(r))), between 1/4 and 4 and 1 before training, so
 impressions stay bounded and a wrong one still fades. Only the store looks, at one person's numbers and after the sentence has
@@ -66,7 +70,8 @@ class ExactWriteHead(nn.Module):
                  look: int = 0, look_noise: float = 0.0,
                  free_keep: tuple = (), free_bits: bool = False):
         super().__init__()
-        assert concept_dim >= SLOTS * copies and (copies == 1 or update == "table")
+        marks = update == "marks"
+        assert concept_dim >= SLOTS * copies and (copies == 1 or update == "table" or marks) and marks == (copies == 0)
         self.d_model, self.rank, self.keep, self.heard = d_model, rank, keep, heard
         self.caution = caution
         self.skip = skip  # tokens at the front that are no words (the start token)
@@ -74,14 +79,15 @@ class ExactWriteHead(nn.Module):
         self.point_q = nn.Linear(d_model, rank)
         self.point_k = nn.Linear(d_model, rank, bias=False)
         self.pool = nn.Linear(d_model, 1, bias=False)
-        self.source = nn.Linear(2 * d_model, len(SOURCES))
-        self.kind = nn.Linear(2 * d_model, len(KINDS) + 1)
-        self.free = nn.Linear(2 * d_model, concept_dim - SLOTS * copies)
-        n_free = concept_dim - SLOTS * copies
+        if not marks:
+            self.source = nn.Linear(2 * d_model, len(SOURCES))
+            self.kind = nn.Linear(2 * d_model, len(KINDS) + 1)
+        n_free = concept_dim // 2 if marks else concept_dim - SLOTS * copies
+        self.free = nn.Linear(2 * d_model, n_free)
         assert len(free_keep) in (0, n_free)
         self.free_keep = free_keep or (keep,) * n_free
-        self.free_bits = free_bits
-        assert update in ("fixed", "table") and not (look and update == "fixed")
+        self.free_bits = free_bits or marks
+        assert update in ("fixed", "table", "marks") and not (look and update != "table")
         self.update, self.copies = update, copies
         self.look, self.look_noise = look, look_noise  # width of the net (0: off); training: noise on the numbers it sees
         if update == "table":
@@ -94,12 +100,13 @@ class ExactWriteHead(nn.Module):
         nn.init.normal_(self.point_q.weight, std=d_model**-0.5)
         for p in (self.gate_tok.weight, self.point_k.weight, self.pool.weight, self.point_q.bias):
             nn.init.zeros_(p)
-        for lin in (self.source, self.kind, self.free):
+        for lin in (self.free,) if marks else (self.source, self.kind, self.free):
             nn.init.normal_(lin.weight, std=0.002)
             nn.init.zeros_(lin.bias)
 
     def read(self, h, mask, last_idx):
-        """What the sentence says: logits of whose name per token (B, T), of the source and of the kind, and the free part."""
+        """What the sentence says: logits of whose name per token (B, T), of the source and of the kind (None with marks alone), and the
+        free part."""
         hf = F.rms_norm(h.float(), (self.d_model,))
         h_last = hf[torch.arange(len(hf), device=hf.device), last_idx]
         words = mask.bool() & (torch.arange(mask.size(1), device=mask.device) >= self.skip)
@@ -108,7 +115,15 @@ class ExactWriteHead(nn.Module):
         who = self.gate_tok(hf).squeeze(-1) + torch.einsum("btr,br->bt", self.point_k(hf), self.point_q(h_last)) / self.rank
         free = self.free(x)
         free = (free > 0).float() if self.free_bits else free * torch.rsqrt(1.0 + free.square().sum(-1, keepdim=True))
-        return who.masked_fill(~words, -1e4), self.source(x), self.kind(x), free
+        who = who.masked_fill(~words, -1e4)
+        return (who, None, None, free) if self.update == "marks" else (who, self.source(x), self.kind(x), free)
+
+    def told(self, record, free):
+        """(source, kind) of sentences known to be `record` (B, 2). With marks alone there is only something or nothing, as they say."""
+        if self.update != "marks":
+            return record.unbind(-1)
+        some = free.any(-1)
+        return torch.zeros_like(some, dtype=torch.long), torch.where(some, 0, NOTHING)
 
     def change(self, source, kind, free, r):
         """How one sentence of this type changes the numbers kept, r (B, n, k) -> (B, n, k)."""
@@ -128,6 +143,9 @@ class ExactWriteHead(nn.Module):
 
     def types(self, source, kind, free):
         """What one sentence adds and how much of the old it takes away, per number kept: (B, k) each."""
+        if self.update == "marks":
+            forget = torch.cat([torch.full_like(free, 1.0 - self.keep), self.free_forget(free)], -1)
+            return torch.cat([free, free], -1), forget * free.any(-1, keepdim=True)
         second, some = source > 0, kind < NOTHING
         slot = kind.clamp_max(NOTHING - 1) + len(KINDS) * second
         if self.update == "table":
@@ -151,11 +169,11 @@ class ExactWriteHead(nn.Module):
         """New W, what each token got of the write (the name: 1), and the logits (who, source, kind). `record` (B, 2):
         the true (source, kind), used instead of the read ones (training)."""
         who, source, kind, free = self.read(h, mask, last_idx)
-        if record is None:
+        if record is not None or self.update == "marks":
+            s, k = self.told(record, free)
+        else:
             s, k = source.argmax(-1), kind[:, :NOTHING].argmax(-1)
             k = torch.where(kind[:, :NOTHING].amax(-1) > kind[:, NOTHING] + self.caution, k, NOTHING)
-        else:
-            s, k = record.unbind(-1)
         g = self.shares(who, mask, k)
         return W + self.delta(u, g, s, k, free, W), g, (who, source, kind)
 

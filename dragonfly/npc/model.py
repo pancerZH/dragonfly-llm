@@ -54,12 +54,12 @@ class NPCConfig:
     keep: float = 0.5  # store.py: what is left of an older deed after a new one
     heard: float = 5 / 7  # store.py: size of hearsay next to something seen
     caution: float = 2.0  # store.py: how clearly a sentence must be more than small talk to be written (logits)
-    update: str = "fixed"  # store.py: "fixed" = the formula, "table" = how long things are kept is trained
+    update: str = "fixed"  # store.py: "fixed" = the formula, "table" = how long things are kept is trained, "marks" = no slots
     look: int = 0  # store.py, table: width of the net that weighs a sentence by what is known of the person (0: off)
     look_noise: float = 0.0  # training: noise on what that net sees
     free_keep: tuple = ()  # store.py: what each free number keeps (default: `keep`)
     free_bits: bool = False  # store.py: a sentence sets each free number to 1 or lets it fade (fit_free.py), nothing in between
-    copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest
+    copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest. 0 with marks
 
 
 class NormedStateMatrix(nn.Module):
@@ -395,7 +395,7 @@ class NPCAgent(nn.Module):
     def load(cls, path, device="cuda", **shared):
         """The model saved at `path`, and what was saved with it. `shared`: the `lm` and `tok` of another one, to use the same base."""
         blob = torch.load(path, map_location="cpu", weights_only=True)  # these files get shared: load data, never code
-        if "write_head.source.weight" not in blob["heads"]:
+        if "write_head.source.weight" not in blob["heads"] and blob["cfg"].get("update") != "marks":
             raise ValueError(f"{path} learned how its memory changes: load it with the code at the git tag npc-learned-store")
         known = {f.name for f in fields(NPCConfig)}  # the first exact-store models saved settings that are gone since
         agent = cls(NPCConfig(**{k: v for k, v in blob["cfg"].items() if k in known}), **shared).to(device)

@@ -107,11 +107,13 @@ def load_tested(args, device="cuda"):
 
 def type_loss(types, b, doer):
     """Read each lived sentence right. Three losses: whose name (the attention's share on it), where the
-    news comes from, and what it was ("nothing" included)."""
+    news comes from, and what it was ("nothing" included). With marks alone (store.py) only the first."""
     who, source, kind = types
     some, live = b["record"][:, 1] < NOTHING, b["live"]
     zero = who.sum() * 0.0
     name = -(who.log_softmax(1) + (doer + 1e-9).log())[some].logsumexp(1).mean() if some.any() else zero
+    if kind is None:
+        return name[None]
     src = F.cross_entropy(source[some], b["record"][some, 0]) if some.any() else zero
     return torch.stack([name, src, F.cross_entropy(kind[live], b["record"][live, 1]) if live.any() else zero])
 
@@ -186,13 +188,13 @@ def train_pass(agent, enc, lives, W, kl_share=0.0, parts=2, shortcut=None, befor
         who, source, kind, free = head.read(agent.sentence_states(b["ids"], b["mask"]), b["mask"].float(), b["last_idx"])
         read = read + type_loss((who, source, kind), b, enc.doer_mask([s for *_, s in group], b["ids"].size(1))) * len(group)
         n += len(group)
-        g = head.shares(who, b["mask"].float(), b["record"][:, 1])
-        u = agent.key(b["ids"])
+        s, k = head.told(b["record"], free)
+        g, u, some = head.shares(who, b["mask"].float(), k), agent.key(b["ids"]), (k < NOTHING).tolist()
         for t in range(T):
-            js = [j for j, (_, tt, s) in enumerate(group) if tt == t and s.record]
+            js = [j for j, (_, tt, _) in enumerate(group) if tt == t and some[j]]
             if js:
                 rows, j = (torch.tensor(x, device=enc.device) for x in ([group[j][0] for j in js], js))
-                changes[t].append((rows, u[j], g[j], *b["record"][j].unbind(-1), free[j]))
+                changes[t].append((rows, u[j], g[j], s[j], k[j], free[j]))
     seen = []  # the memories before each step
     for t in range(T):
         seen.append(W)
@@ -249,8 +251,8 @@ def main():
                                                             "the listed names have a place in it, a row of W each")
     g.add_argument("--gate_rank", type=int, default=64)
     g.add_argument("--read_hidden", type=int, default=64)
-    g.add_argument("--update", default="fixed", choices=("fixed", "table"), help="how memory changes: the formula, or a trained "
-                                                                               "table (store.py)")
+    g.add_argument("--update", default="fixed", choices=("fixed", "table", "marks"), help="how memory changes: the formula, a "
+                                                                    "trained table, or marks that fit_marks.py found (--init) (store.py)")
     g.add_argument("--copies", type=int, default=1, help="paces of forgetting in the table (concept_dim: 6 for each, and the free rest)")
     g.add_argument("--look", type=int, default=0, help="the table also weighs a sentence by what is known of the person: width "
                                                         "of that net (0: off)")
@@ -329,7 +331,7 @@ def main():
     cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, concept_dim=args.concept_dim,
                     state_dim=world.STATE_DIM, state_channels=args.state_channels, style_layer=args.style_layer,
                     bos=not args.no_bos, code_dim=args.code_dim, gate_rank=args.gate_rank, read_hidden=args.read_hidden,
-                    update=args.update, copies=args.copies, look=args.look, look_noise=args.look_noise,
+                    update=args.update, copies=args.copies if args.update != "marks" else 0, look=args.look, look_noise=args.look_noise,
                     free_keep=tuple(float(x) for x in args.free_keep.split(",") if x), free_bits=args.free_bits,
                     keep=args.keep or world.LABEL_DECAY,
                     heard=world.SECONDHAND["~"] / world.SECONDHAND["^"])
