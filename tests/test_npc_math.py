@@ -1,6 +1,7 @@
 """The exact statements of docs/math-model.md, checked against the code. If one fails, the document is out of date.
 (Statements about the learned gates are checked at the git tag npc-learned-store.)"""
 
+import itertools
 import random
 
 import pytest
@@ -138,6 +139,25 @@ def test_the_pace_that_remembers_a_concept_best():
         snr = keep**m * (1 - keep**2).sqrt()
         assert abs(float(keep[snr.argmax()]) - (m / (m + 1)) ** 0.5) < 2e-3
         assert float(snr.max()) >= (2.718281828 * (m + 1)) ** -0.5
+
+
+def test_a_misread_sentence_costs_a_count_no_less_than_a_switch_when_asked_whether_it_ever_happened():
+    """7.2: with one keep a count is never below a switch; one misreading within L sentences is enough for "yes", 1 - (1 - eps)^L,
+    less when misreadings come in runs; the error of a count has mean eps and variance (1 - keep) / (1 + keep) of one reading's."""
+    keep, eps, L, T = 0.9, 0.05, 6, 12
+    read = torch.tensor(list(itertools.product((0.0, 1.0), repeat=T)), dtype=torch.double)  # every way to misread T quiet sentences
+    share = (eps**read * (1 - eps) ** (1 - read)).prod(1)
+    ages = keep ** torch.arange(T - 1, -1, -1, dtype=torch.double)
+    count, switch, line = read @ ages, (read * ages).amax(1), keep ** (L - 0.5)
+    assert (count >= switch - 1e-12).all()
+    alone = 1 - (1 - eps) ** L
+    assert abs(float(share[switch >= line].sum()) - alone) < 1e-12 and share[count >= line].sum() >= alone - 1e-12
+    after = eps * 0.5 / (1 - eps)  # after a quiet sentence read right, when half of the misreadings are followed by another
+    assert eps < 1 - (1 - eps) * (1 - after) ** (L - 1) < alone < eps * L
+    mean = float(share @ count)
+    assert abs(mean - eps * (1 - keep**T) / (1 - keep)) < 1e-12  # keep^T: the start is empty
+    var = float(share @ (count - mean) ** 2) * (1 - keep) ** 2
+    assert abs(var - (1 - keep) / (1 + keep) * (1 - keep ** (2 * T)) * eps * (1 - eps)) < 1e-12
 
 
 def test_a_squashed_write_passes_small_differences_on_and_only_a_full_one_smooths_them():

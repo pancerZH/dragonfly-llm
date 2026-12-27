@@ -60,6 +60,7 @@
 | 6.6 新的数是零时旧回答不变；以旧回答作目标，没改坏就没有梯度 | `test_new_numbers_leave_the_old_answers_alone_and_old_answers_as_targets_pull_nowhere` |
 | 4.1 一次读完所有句子，与逐步展开相同 | `test_reading_all_sentences_at_once_gives_the_same_decisions_gradients_and_memories`（`test_npc.py`） |
 | 4.3 没有指针，后文改变不了次序 | `test_later_words_can_change_whose_name_is_written_to` |
+| 7.2 同一保留量下累计不低于开关；"有没有过"的误报是 $1-(1-\varepsilon)^L$，误读成串时更低；累计误差的均值与方差 | `test_a_misread_sentence_costs_a_count_no_less_than_a_switch_when_asked_whether_it_ever_happened` |
 
 旧结构的恒等式测试在标签 `npc-learned-store` 里。
 
