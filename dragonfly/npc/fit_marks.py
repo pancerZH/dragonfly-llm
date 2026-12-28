@@ -159,6 +159,9 @@ def main():
     ap.add_argument("--valid", nargs="+", required=True, help="other such files, in unseen sentences, to choose a start by")
     ap.add_argument("--concepts", required=True, help="concepts.py's sorted file, with a split \"valid\" next to \"train\"")
     ap.add_argument("--bank", required=True)
+    ap.add_argument("--model", default=NPCConfig.model_name)
+    ap.add_argument("--split_layer", type=int, default=NPCConfig.split_layer, help="the layer sentences are read after")
+    ap.add_argument("--no_bos", action="store_true", help="the base has no start token")
     ap.add_argument("--marks", type=int, default=16)
     ap.add_argument("--keep", type=float, default=0.9, help="of a mark's count, per later sentence that says something")
     ap.add_argument("--slow", type=float, default=0.98, help="of how long ago it was")
@@ -171,7 +174,8 @@ def main():
     args = ap.parse_args()
     V.load_bank(args.bank)
     V.NAME_FORMS, V.PRONOUN_DEEDS = 0.3, 0.15
-    cfg = NPCConfig(concept_dim=2 * args.marks, copies=0, update="marks", keep=args.keep, free_keep=(args.slow,) * args.marks)
+    cfg = NPCConfig(model_name=args.model, split_layer=args.split_layer, bos=not args.no_bos, concept_dim=2 * args.marks, copies=0, update="marks",
+                    keep=args.keep, free_keep=(args.slow,) * args.marks)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     agent = NPCAgent(cfg).to(dev).eval()
     enc, rng = Encoder(make_tokenizer(cfg), dev, V.CANDS), random.Random(args.seed)
