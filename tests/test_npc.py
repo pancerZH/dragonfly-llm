@@ -944,3 +944,68 @@ def test_a_judge_labels_what_people_with_a_record_get_and_nothing_else(monkeypat
                 assert s.soft == p[s.cand] and s.label == s.soft.index(max(s.soft)) and s.name in s.text
                 asked[s.cand] = asked.get(s.cand, 0) + 1
     assert set(asked) == set(p) and min(asked.values()) > 30
+
+
+class ChatTok(CharTok):
+    def apply_chat_template(self, messages, **kw):
+        return "".join(f"<{m['role']}>{m['content']}" for m in messages) + "<assistant>"
+
+
+def chat_pool():
+    from dragonfly.npc.model import word_pieces
+    from dragonfly.npc.runtime import NPCPool
+
+    agent = tiny_agent(chat=True, drive_layer=0)
+    with torch.no_grad():
+        agent.v_concept.mul_(20)
+        agent.v_drive.normal_(std=0.5)
+    agent._tok = ChatTok()
+    agent.key_chain, agent.key_joins = word_pieces(agent._tok, 64)
+    pool = NPCPool(agent.eval(), agent._tok)
+    pool.know(["Sam", "Lo"])
+    for n in ("a", "b"):
+        pool.add(n)
+    pool.observe({"a": "Sam hit you.", "b": "Lo gave you bread at the gate."})
+    return pool
+
+
+def test_a_chat_model_answers_from_the_kept_start_like_from_the_whole_prompt():
+    pool = chat_pool()
+    a, now, options = pool.agent, {"a": " Sam asks for help. You", "b": " At the gate Lo waits for you. You"}, ["yes", "no"]
+    got = pool.choose({n: (t, options) for n, t in now.items()})
+    for n, who in (("a", "Sam"), ("b", "Lo")):
+        odds = 0.0
+        for order in (["no", "yes"], ["yes", "no"]):
+            start, rest = pool.chat.split(who, now[n], order)
+            ids = torch.tensor([pool.tok(start + rest)["input_ids"]])
+            m, cand = torch.ones_like(ids), torch.tensor([[pool.tok(o)["input_ids"][0] for o in options]])
+            with torch.no_grad():
+                z = a.step(ids, m, m.sum(1) - 1, cand, pool.drives[n][None], pool.W[n][None], write=False)[0][0]
+            odds += float(z[0] - z[1]) / 2
+        assert math.log(got[n]["yes"] / got[n]["no"]) == pytest.approx(odds, abs=1e-4)
+    assert got["a"] != pytest.approx(pool.choose({"a": (" Lo asks for help. You", options)})["a"], abs=1e-4)  # nothing known of Lo
+    with pytest.raises(ValueError, match="no name"):
+        pool.choose({"a": (" Somebody asks for help. You", options)})
+    with pytest.raises(ValueError, match="different tokens"):
+        pool.choose({"a": (now["a"], ["stay", "sit"])})
+
+
+def test_drive_vectors_move_decisions_and_never_what_is_written():
+    pool = chat_pool()
+    ask = {"b": (" Lo asks for help. You", ["yes", "no"])}
+    calm = pool.choose(ask)["b"]
+    pool.add("c")
+    pool.set_drives("c", hunger=1.0, fear=1.0)
+    pool.observe({"c": "Lo gave you bread at the gate."})
+    assert torch.allclose(pool.W["c"], pool.W["b"], atol=1e-6) and pool.W["c"].abs().sum() > 0
+    pool.set_drives("b", hunger=1.0)
+    assert pool.choose(ask)["b"] != pytest.approx(calm, abs=1e-4)
+
+
+def test_a_saved_village_keeps_the_names_a_chat_model_looks_for(tmp_path):
+    pool, ask = chat_pool(), {"a": (" Sam asks for help. You", ["yes", "no"])}
+    pool.save(tmp_path / "village.pt")
+    again = chat_pool()
+    again.people, again.W = [], {}
+    again.restore(tmp_path / "village.pt")
+    assert again.people == ["Sam", "Lo"] and again.choose(ask)["a"] == pytest.approx(pool.choose(ask)["a"], abs=1e-6)

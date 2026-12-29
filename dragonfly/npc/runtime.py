@@ -10,14 +10,18 @@ milestone 1 models) and its drives; the base and the trained heads are shared, s
     pool.say("mira", ' Sam walks up to you. You say: "')
     pool.save("village-state.pt")                                      # memories, names and drives, not the model
 
-Options are single tokens of the base's vocabulary (with their leading space); `option_ok` checks one.
+Options are single tokens of the base's vocabulary (with their leading space); `option_ok` checks one. A model that is asked in
+the base's chat format (cfg.chat) takes any words that begin with different tokens, and needs a name it knows of in the situation.
 """
 
 from __future__ import annotations
 
+import re
+
 import torch
 import torch.nn.functional as F
 
+from dragonfly.npc.chat import Chat
 from dragonfly.npc.model import NPCAgent
 
 DRIVES = ("hunger", "fatigue", "fear")  # village.H, F, A; each in [-1, 1], 0 = at rest
@@ -29,6 +33,8 @@ class NPCPool:
         self.dev = agent.v_concept.device
         self.W: dict = {}
         self.drives: dict = {}
+        self.people: list = []
+        self.chat = Chat(agent, tok) if agent.cfg.chat else None
 
     @classmethod
     def load(cls, ckpt, device="cuda"):
@@ -42,6 +48,7 @@ class NPCPool:
         """The characters there are, by every name they go by: each name gets a place of its own in the memories, any other word
         none. Without a list every word has a random code, and many people blur into each other. Call it before they live."""
         self.agent.know_names(names)
+        self.people = list(dict.fromkeys([*self.people, *names]))
 
     def add(self, npc):
         self.W[npc] = self.agent.init_W(1, self.dev)[0]
@@ -66,13 +73,15 @@ class NPCPool:
             self.drives[npc][names.index(k)] = float(v)
 
     def save(self, path):
-        torch.save({"names": (self.agent.name_words.cpu(), self.agent.name_pairs.cpu(), self.agent.name_joins.cpu()),  # whose is which row of W
+        torch.save({"people": self.people,
+                    "names": (self.agent.name_words.cpu(), self.agent.name_pairs.cpu(), self.agent.name_joins.cpu()),  # whose is which row of W
                     "W": {k: v.cpu() for k, v in self.W.items()},
                     "drives": {k: v.cpu() for k, v in self.drives.items()}}, path)
 
     def restore(self, path):
         blob = torch.load(path, map_location=self.dev)
         self.W, self.drives = blob["W"], blob["drives"]
+        self.people = blob.get("people", self.people)
         if "names" in blob:
             self.agent.name_words, self.agent.name_pairs, *joins = blob["names"]
             self.agent.name_joins = joins[0] if joins else self.agent.name_joins[:0]  # older files have none
@@ -98,12 +107,16 @@ class NPCPool:
             self.W[n] = w
 
     def option_ok(self, option):
-        return len(self.tok(option, add_special_tokens=False)["input_ids"]) == 1
+        return self.chat is not None or len(self.tok(option, add_special_tokens=False)["input_ids"]) == 1
 
     @torch.no_grad()
     def choose(self, queries: dict):
         """{npc: (situation, options)} -> {npc: {option: probability}}, from memory and drives; nothing is written."""
         npcs = list(queries)
+        if self.chat:
+            items = [(self._whom(text), text, options) for text, options in queries.values()]
+            W, state = (torch.stack([kept[n] for n in npcs]) for kept in (self.W, self.drives))
+            return dict(zip(npcs, self.chat.ask(items, W, state)))
         cand = []
         for n in npcs:
             ids = [self.tok(o, add_special_tokens=False)["input_ids"] for o in queries[n][1]]
@@ -117,6 +130,14 @@ class NPCPool:
         logits, _, _ = self.agent.step(ids, mask, last, cand_ids, state, W, write=False)
         p = logits.float().masked_fill(~valid, float("-inf")).softmax(-1).tolist()
         return {n: dict(zip(queries[n][1], p[j])) for j, n in enumerate(npcs)}
+
+    def _whom(self, text):
+        """The first listed name in a situation."""
+        names = "|".join(map(re.escape, sorted(self.people, key=len, reverse=True)))
+        found = names and re.search(rf"(?:{names})(?![a-z])", text)
+        if not found:
+            raise ValueError(f"no name given to `know` in {text!r}")
+        return found[0]
 
     @torch.no_grad()
     def generate_ids(self, npc, ids, max_new=40, temp=0.8, stop=None, gen=None):

@@ -2,6 +2,7 @@
 
     runtime      NPCPool, the interface for a game: observe, set_drives, choose, save / restore; say (experimental)
     model        NPCAgent: the frozen base, the read of the memory W, the drives M_phys
+    chat         decisions asked in the base's chat format, for the models that are (Qwen3.5-2B)
     store        what is kept about a person and the formula by which a sentence changes it
     train        training (scripts/npc_train.sh)
 

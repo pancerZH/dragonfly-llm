@@ -17,6 +17,8 @@ drives `s`; everything trained is shared by all NPCs.
     a small network, because the stance rule is not linear in the numbers kept.
   - `M_phys` right after the split layer, on the RMS-normalised hidden state (LLM hidden states carry huge outlier
     activations):  `h <- h + sum_m c_m(s) ((rms(h) @ R_m) @ L_m^T)`,  `c(s_0) = 0`.
+    Or (`drive_layer >= 0`) one vector for each drive behind an earlier layer, `h <- h + s @ V_drive`: beside a memory it was
+    never trained with it disturbs less than M_phys (docs/math-model-checks.md 11.8). Drives never touch what is written.
   - optionally (`style_layer >= 0`) a second read of the same `W` for the way the NPC talks, added after that layer:
     `h <- h + (u @ W) @ V_style`,  `V_style = 0` at the start.
 With `W = 0` and `s = s_0` the output is bit-identical to the plain LM.
@@ -60,6 +62,8 @@ class NPCConfig:
     free_keep: tuple = ()  # store.py: what each free number keeps (default: `keep`)
     free_bits: bool = False  # store.py: a sentence sets each free number to 1 or lets it fade (fit_free.py), nothing in between
     sure: float = 0.5  # store.py, marks: how probable a mark must be to be kept for long; from 1/2 on it counts
+    chat: bool = False  # decisions are asked in the base's chat format (chat.py), not as bare text
+    drive_layer: int = -1  # >= 0: each drive is one vector added behind this layer, instead of M_phys
     copies: int = 1  # store.py, table: how many paces of forgetting there are; concept_dim is 6 for each and the free rest. 0 with marks
 
 
@@ -167,9 +171,10 @@ class NPCAgent(nn.Module):
                                          look_noise=cfg.look_noise, free_keep=tuple(cfg.free_keep), free_bits=cfg.free_bits, sure=cfg.sure)
         self.read_a = nn.Linear(cfg.concept_dim, cfg.read_hidden)
         self.read_b = nn.Parameter(torch.zeros(cfg.read_hidden, cfg.concept_dim))
-        self.state_matrix = NormedStateMatrix(
-            d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden
-        )
+        if cfg.drive_layer >= 0:
+            self.v_drive = nn.Parameter(torch.zeros(cfg.state_dim, d))
+        else:
+            self.state_matrix = NormedStateMatrix(d, cfg.state_dim, cfg.state_channels, cfg.state_rank, cfg.state_hidden)
         if tok is None and lm is None:
             from transformers import AutoTokenizer
 
@@ -187,6 +192,8 @@ class NPCAgent(nn.Module):
         self._front: list = []
         self._ctx: dict | None = None
         self.body.layers[cfg.split_layer].register_forward_hook(self._split_hook)
+        if cfg.drive_layer >= 0:
+            self.body.layers[cfg.drive_layer].register_forward_hook(self._drive_hook)
         if cfg.style_layer >= 0:
             self.v_style = nn.Parameter(torch.zeros(cfg.concept_dim, d))
             self.body.layers[cfg.style_layer].register_forward_hook(self._style_hook)
@@ -329,7 +336,19 @@ class NPCAgent(nn.Module):
         if ctx["write"]:
             ctx["W_next"], ctx["g"], ctx["types"] = self.write_head.write(h, ctx["u"], ctx["mask"], ctx["last_idx"],
                                                                           ctx["W"], ctx["record"])
-        h = self.state_matrix(h, ctx["state"])
+        if self.cfg.drive_layer < 0:
+            h = self.state_matrix(h, ctx["state"])
+        return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
+
+    def _drive_hook(self, module, args, output):
+        ctx = self._ctx
+        if ctx is None or "keep_state" in ctx:
+            return output
+        h = output[0] if isinstance(output, tuple) else output
+        add = (ctx["state"].float() @ self.v_drive)[:, None]
+        if ctx.get("live") is not None:  # what is lived through is written the same whatever the NPC feels
+            add = add * (1.0 - ctx["live"])[:, None, None]
+        h = (h.float() + add).to(h.dtype)
         return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
 
     def _style_hook(self, module, args, output):
@@ -373,7 +392,7 @@ class NPCAgent(nn.Module):
         x0, extra = self.embed(ids)
         x, u, uW = self.read_input(ids, x0, W, read_keep)
         self._ctx = {"u": u, "mask": mask.float(), "last_idx": last_idx, "W": W, "state": state, "write": live is not None,
-                     "record": record, "W_next": W, "g": None, "types": None, "uW": uW if speak else None}
+                     "live": live, "record": record, "W_next": W, "g": None, "types": None, "uW": uW if speak else None}
         try:
             out = self.body(inputs_embeds=x, attention_mask=mask, use_cache=False, **extra)
         finally:
